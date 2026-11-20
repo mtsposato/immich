@@ -879,6 +879,7 @@
   "delete_dialog_title": "Delete Permanently",
   "delete_duplicates_confirmation": "Are you sure you want to permanently delete these duplicates?",
   "delete_face": "Delete face",
+  "delete_face_biometric_info": "The biometric data of this face will be permanently erased. It will no longer be linked to {name} or used to recognise {name} in future photos.",
   "delete_key": "Delete key",
   "delete_library": "Delete Library",
   "delete_link": "Delete link",

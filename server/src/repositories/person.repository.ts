@@ -950,7 +950,14 @@ export class PersonRepository {
 
   @GenerateSql({ params: [DummyValue.UUID] })
   async softDeleteAssetFaces(id: string): Promise<void> {
-    await this.db.updateTable('asset_face').set({ deletedAt: new Date() }).where('asset_face.id', '=', id).execute();
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('asset_face')
+        .set({ deletedAt: new Date(), personGroupId: null })
+        .where('asset_face.id', '=', id)
+        .execute();
+      await trx.deleteFrom('face_search').where('face_search.faceId', '=', id).execute();
+    });
   }
 
   @GenerateSql({ params: [[], []] })
