@@ -443,15 +443,20 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
-      this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
+
+      //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
+      this.logger.log(`ML workflow ended for asset ${id}`);
     }
 
     if (facesToAdd.length > 0) {
-      this.logger.log(`Detected ${facesToAdd.length} new faces in asset ${id}`);
+      //this.logger.log(`Detected ${facesToAdd.length} new faces in asset ${id}`);
+      this.logger.log(`ML workflow ended for asset ${id}`);
+
       const jobs = facesToAdd.map((face) => ({ name: JobName.FacialRecognition, data: { id: face.id } }) as const);
       await this.jobRepository.queueAll([{ name: JobName.FacialRecognitionQueueAll, data: { force: false } }, ...jobs]);
     } else if (embeddings.length > 0) {
-      this.logger.log(`Added ${embeddings.length} face embeddings for asset ${id}`);
+      //this.logger.log(`Added ${embeddings.length} face embeddings for asset ${id}`);
+      this.logger.log(`ML workflow ended for asset ${id}`);
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, facesRecognizedAt: new Date() });
