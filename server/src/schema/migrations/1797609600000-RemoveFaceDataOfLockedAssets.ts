@@ -2,16 +2,29 @@ import { Kysely, sql } from 'kysely';
 
 export async function up(db: Kysely<any>): Promise<void> {
   await sql`
-    UPDATE person
-    SET "faceAssetId" = NULL, "thumbnailPath" = ''
-    FROM asset_face
-    INNER JOIN asset ON asset.id = asset_face."assetId"
-    WHERE asset_face.id = person."faceAssetId"
-      AND (
-        asset."ownerId" != person."ownerId"
-        OR asset.visibility::text NOT IN ('timeline', 'archive')
-        OR asset."deletedAt" IS NOT NULL
-      )
+    WITH reset AS (
+      UPDATE person
+      SET "faceAssetId" = NULL, "thumbnailPath" = ''
+      FROM (
+        SELECT person."ownerId", person."personGroupId", person."thumbnailPath"
+        FROM person
+        INNER JOIN asset_face ON asset_face.id = person."faceAssetId"
+        INNER JOIN asset ON asset.id = asset_face."assetId"
+        WHERE asset."ownerId" != person."ownerId"
+          OR asset.visibility::text NOT IN ('timeline', 'archive')
+          OR asset."deletedAt" IS NOT NULL
+      ) AS previous
+      WHERE person."ownerId" = previous."ownerId"
+        AND person."personGroupId" = previous."personGroupId"
+      RETURNING previous."thumbnailPath"
+    )
+    INSERT INTO system_metadata ("key", "value")
+    SELECT 'person-thumbnail-cleanup', jsonb_build_object('paths', jsonb_agg(reset."thumbnailPath"))
+    FROM reset
+    WHERE reset."thumbnailPath" != ''
+    HAVING count(*) > 0
+    ON CONFLICT ("key") DO UPDATE
+    SET "value" = jsonb_build_object('paths', (system_metadata."value" -> 'paths') || (EXCLUDED."value" -> 'paths'))
   `.execute(db);
   await sql`
     DELETE FROM asset_face

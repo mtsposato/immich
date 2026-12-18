@@ -1003,7 +1003,10 @@ export class MetadataService extends BaseService {
     }
 
     if (facesToRemove.length > 0 || facesToAdd.length > 0) {
-      await this.personRepository.refreshFaces(facesToAdd, facesToRemove);
+      const isWritten = await this.personRepository.refreshFaces(facesToAdd, facesToRemove);
+      if (!isWritten) {
+        return;
+      }
     }
 
     if (missingWithFaceAsset.length > 0) {

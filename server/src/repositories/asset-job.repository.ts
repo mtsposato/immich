@@ -449,14 +449,11 @@ export class AssetJobRepository {
       return Promise.resolve([]);
     }
 
-    return this.db
-      .selectFrom('asset')
-      .innerJoin('asset_job_status', 'asset_job_status.assetId', 'asset.id')
+    return this.assetsWithPreviews()
       .select('asset.id')
       .where('asset.id', 'in', ids)
-      .where('asset_job_status.facesRecognizedAt', 'is', null)
-      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
-      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', '!=', AssetVisibility.Locked)
+      .where('job_status.facesRecognizedAt', 'is', null)
       .execute();
   }
 

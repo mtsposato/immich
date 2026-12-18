@@ -824,8 +824,46 @@ export class PersonRepository {
     facesToAdd: (Insertable<AssetFaceTable> & { assetId: string })[],
     faceIdsToRemove: string[],
     embeddingsToAdd?: Insertable<FaceSearchTable>[],
+  ): Promise<boolean> {
+    return this.db.transaction().execute(async (trx) => {
+      const assetIds = [...new Set(facesToAdd.map(({ assetId }) => assetId))];
+      const embeddingFaceIds = (embeddingsToAdd ?? []).map(({ faceId }) => faceId);
+      if (assetIds.length > 0 || embeddingFaceIds.length > 0) {
+        const assets = await trx
+          .selectFrom('asset')
+          .select('asset.visibility')
+          .where((eb) =>
+            eb.or([
+              eb('asset.id', '=', anyUuid(assetIds)),
+              eb(
+                'asset.id',
+                'in',
+                eb
+                  .selectFrom('asset_face')
+                  .select('asset_face.assetId')
+                  .where('asset_face.id', '=', anyUuid(embeddingFaceIds)),
+              ),
+            ]),
+          )
+          .forShare()
+          .execute();
+        if (assets.some(({ visibility }) => visibility === AssetVisibility.Locked)) {
+          return false;
+        }
+      }
+
+      await this.writeFaces(trx, facesToAdd, faceIdsToRemove, embeddingsToAdd);
+      return true;
+    });
+  }
+
+  private async writeFaces(
+    db: Kysely<DB>,
+    facesToAdd: (Insertable<AssetFaceTable> & { assetId: string })[],
+    faceIdsToRemove: string[],
+    embeddingsToAdd?: Insertable<FaceSearchTable>[],
   ): Promise<void> {
-    let query = this.db;
+    let query = db;
     if (facesToAdd.length > 0) {
       (query as any) = query.with('added', (db) => db.insertInto('asset_face').values(facesToAdd).returning('id'));
     }
@@ -967,6 +1005,31 @@ export class PersonRepository {
     });
   }
 
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  @ChunkedArray()
+  async resetFeatureFacesFromAssets(assetIds: string[]): Promise<FeatureFaceReset[]> {
+    if (assetIds.length === 0) {
+      return [];
+    }
+
+    return this.resetFeatureFaces(this.db, (eb) => eb('asset_face.assetId', 'in', assetIds));
+  }
+
+  @GenerateSql({ params: [[DummyValue.STRING]] })
+  @ChunkedArray()
+  async getThumbnailPathsInUse(paths: string[]): Promise<string[]> {
+    if (paths.length === 0) {
+      return [];
+    }
+
+    const people = await this.db
+      .selectFrom('person')
+      .select('person.thumbnailPath')
+      .where('person.thumbnailPath', 'in', paths)
+      .execute();
+    return people.map(({ thumbnailPath }) => thumbnailPath);
+  }
+
   private resetFeatureFaces(
     trx: Kysely<DB>,
     filter: (eb: ExpressionBuilder<DB, 'person' | 'asset_face' | 'asset'>) => Expression<SqlBool>,
@@ -1053,8 +1116,8 @@ export class PersonRepository {
     });
   }
 
-  @GenerateSql({ params: [{ personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
-  getForFeatureFaceUpdate({ personGroupId, assetId }: { personGroupId: string; assetId: string }) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
+  getForFeatureFaceUpdate({ ownerId, personGroupId, assetId }: PersonId & { assetId: string }) {
     return this.db
       .selectFrom('asset_face')
       .select('asset_face.id')
@@ -1062,6 +1125,9 @@ export class PersonRepository {
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .innerJoin('asset', (join) => join.onRef('asset.id', '=', 'asset_face.assetId').on('asset.isOffline', '=', false))
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
+      .where('asset.deletedAt', 'is', null)
       .executeTakeFirst();
   }
 

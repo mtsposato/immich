@@ -87,6 +87,7 @@ describe(MetadataService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(MetadataService));
+    mocks.person.refreshFaces.mockResolvedValue(true);
 
     mockReadTags();
 

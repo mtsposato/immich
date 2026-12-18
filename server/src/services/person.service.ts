@@ -32,6 +32,7 @@ import {
   AssetVisibility,
   CacheControl,
   DatabaseLock,
+  ImmichWorker,
   JobName,
   JobStatus,
   Permission,
@@ -191,14 +192,14 @@ export class PersonService extends BaseService {
     await this.createNewFeaturePhoto(people.map(({ ownerId, personGroupId }) => ({ ownerId, personGroupId })));
   }
 
-  @OnEvent({ name: 'AssetVisibilityUpdate' })
-  async onAssetVisibilityUpdate({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdate'>) {
-    if (visibility === AssetVisibility.Locked) {
-      const people = await this.personRepository.removeFacesFromAssets(assetIds);
-      await this.onPersonFeatureFaceReset({ people });
-      return;
-    }
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetLockAll({ assetIds }: ArgOf<'AssetLockAll'>) {
+    const people = await this.personRepository.removeFacesFromAssets(assetIds);
+    await this.onPersonFeatureFaceReset({ people });
+  }
 
+  @OnEvent({ name: 'AssetUnlockAll' })
+  async onAssetUnlockAll({ assetIds }: ArgOf<'AssetUnlockAll'>) {
     const { machineLearning } = await this.getConfig({ withCache: true });
     if (!isFacialRecognitionEnabled(machineLearning)) {
       return;
@@ -206,6 +207,40 @@ export class PersonService extends BaseService {
 
     const assets = await this.assetJobRepository.getIdsWithoutFaceDetection(assetIds);
     await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetTrashAll({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    await this.resetFeatureFacesFromAssets(assetIds);
+  }
+
+  @OnEvent({ name: 'AssetDeleteAll' })
+  async onAssetDeleteAll({ assetIds }: ArgOf<'AssetDeleteAll'>) {
+    await this.resetFeatureFacesFromAssets(assetIds);
+  }
+
+  @OnEvent({ name: 'AppBootstrap', workers: [ImmichWorker.Microservices] })
+  async onBootstrap() {
+    const cleanup = await this.systemMetadataRepository.get(SystemMetadataKey.PersonThumbnailCleanup);
+    if (!cleanup) {
+      return;
+    }
+
+    const inUse = new Set(await this.personRepository.getThumbnailPathsInUse(cleanup.paths));
+    for (const path of cleanup.paths) {
+      if (!inUse.has(path)) {
+        await this.storageRepository.unlink(path);
+      }
+    }
+
+    await this.systemMetadataRepository.delete(SystemMetadataKey.PersonThumbnailCleanup);
+  }
+
+  private async resetFeatureFacesFromAssets(assetIds: string[]) {
+    const people = await this.personRepository.resetFeatureFacesFromAssets(assetIds);
+    if (people.length > 0) {
+      await this.onPersonFeatureFaceReset({ people });
+    }
   }
 
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
@@ -291,7 +326,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -467,7 +506,10 @@ export class PersonService extends BaseService {
     const faceIdsToRemove = [...mlFaceIds];
 
     if (facesToAdd.length > 0 || faceIdsToRemove.length > 0 || embeddings.length > 0) {
-      await this.personRepository.refreshFaces(facesToAdd, faceIdsToRemove, embeddings);
+      const isWritten = await this.personRepository.refreshFaces(facesToAdd, faceIdsToRemove, embeddings);
+      if (!isWritten) {
+        return JobStatus.Skipped;
+      }
     }
 
     if (faceIdsToRemove.length > 0) {
@@ -821,6 +863,10 @@ export class PersonService extends BaseService {
 
     if (!asset) {
       throw new NotFoundException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked) {
+      throw new BadRequestException('Cannot add a face to a locked asset');
     }
 
     const edits = asset.edits || [];

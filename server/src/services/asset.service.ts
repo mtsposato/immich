@@ -102,6 +102,7 @@ export class AssetService extends BaseService {
 
     const wroteMetadata = await this.updateExif({ id, description, dateTimeOriginal, latitude, longitude, rating });
 
+    const previous = rest.visibility ? await this.assetRepository.getByIds([id]) : [];
     const asset = await this.assetRepository.update({ id, ...rest });
 
     if (previousMotion && asset) {
@@ -117,11 +118,7 @@ export class AssetService extends BaseService {
     }
 
     if (rest.visibility) {
-      await this.eventRepository.emit('AssetVisibilityUpdate', {
-        assetIds: [id],
-        userId: auth.user.id,
-        visibility: rest.visibility,
-      });
+      await this.emitLockChanges(auth.user.id, previous, rest.visibility);
     }
 
     if (!wroteMetadata) {
@@ -176,6 +173,7 @@ export class AssetService extends BaseService {
       shouldWriteSidecar = true;
     }
 
+    const previous = visibility ? await this.assetRepository.getByIds(ids) : [];
     if (Object.keys(assetDto).length > 0) {
       await this.assetRepository.updateAll(ids, assetDto);
     }
@@ -185,7 +183,7 @@ export class AssetService extends BaseService {
     }
 
     if (visibility) {
-      await this.eventRepository.emit('AssetVisibilityUpdate', { assetIds: ids, userId: auth.user.id, visibility });
+      await this.emitLockChanges(auth.user.id, previous, visibility);
     }
 
     if (shouldWriteSidecar) {
@@ -195,6 +193,20 @@ export class AssetService extends BaseService {
       for (const asset of assets) {
         this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
       }
+    }
+  }
+
+  private async emitLockChanges(
+    userId: string,
+    previous: { id: string; visibility: AssetVisibility }[],
+    visibility: AssetVisibility,
+  ) {
+    const isLocked = visibility === AssetVisibility.Locked;
+    const assetIds = previous
+      .filter((asset) => (asset.visibility === AssetVisibility.Locked) !== isLocked)
+      .map(({ id }) => id);
+    if (assetIds.length > 0) {
+      await this.eventRepository.emit(isLocked ? 'AssetLockAll' : 'AssetUnlockAll', { assetIds, userId });
     }
   }
 

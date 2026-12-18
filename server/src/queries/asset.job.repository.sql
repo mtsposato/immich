@@ -952,12 +952,21 @@ select
   "asset"."id"
 from
   "asset"
-  inner join "asset_job_status" on "asset_job_status"."assetId" = "asset"."id"
+  inner join "asset_job_status" as "job_status" on "assetId" = "asset"."id"
 where
-  "asset"."id" in ($1)
-  and "asset_job_status"."facesRecognizedAt" is null
-  and "asset"."visibility" in ($2, $3)
+  "asset"."visibility" != $1
   and "asset"."deletedAt" is null
+  and exists (
+    select
+    from
+      "asset_file"
+    where
+      "assetId" = "asset"."id"
+      and "asset_file"."type" = $2
+  )
+  and "asset"."id" in ($3)
+  and "asset"."visibility" != $4
+  and "job_status"."facesRecognizedAt" is null
 
 -- AssetJobRepository.streamForDetectFacesJob
 select

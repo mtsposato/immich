@@ -1280,6 +1280,24 @@ returning
   *
 
 -- PersonRepository.refreshFaces
+begin
+select
+  "asset"."visibility"
+from
+  "asset"
+where
+  (
+    "asset"."id" = any ($1::uuid[])
+    or "asset"."id" in (
+      select
+        "asset_face"."assetId"
+      from
+        "asset_face"
+      where
+        "asset_face"."id" = any ($2::uuid[])
+    )
+  )
+for share
 with
   "added_embeddings" as (
     insert into
@@ -1293,6 +1311,7 @@ from
     select
       1
   ) as "dummy"
+rollback
 
 -- PersonRepository.updateForWritableOwners
 update "person"
@@ -1452,6 +1471,40 @@ where
   "asset_job_status"."assetId" in ($2)
 commit
 
+-- PersonRepository.resetFeatureFacesFromAssets
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset_face"."assetId" in ($3)
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.getThumbnailPathsInUse
+select
+  "person"."thumbnailPath"
+from
+  "person"
+where
+  "person"."thumbnailPath" in ($1)
+
 -- PersonRepository.getLatestFaceDate
 select
   max("asset_job_status"."facesRecognizedAt")::text as "latestDate"
@@ -1487,6 +1540,9 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = $4
+  and "asset"."visibility" in ($5, $6)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson
 select

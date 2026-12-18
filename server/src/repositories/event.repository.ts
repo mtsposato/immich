@@ -6,15 +6,7 @@ import { Asset } from 'src/database.js';
 import { EventConfig } from 'src/decorators.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { SystemConfig } from 'src/dtos/config.dto.js';
-import {
-  AssetVisibility,
-  ImmichWorker,
-  JobStatus,
-  MetadataKey,
-  QueueName,
-  UserAvatarColor,
-  UserStatus,
-} from 'src/enum.js';
+import { ImmichWorker, JobStatus, MetadataKey, QueueName, UserAvatarColor, UserStatus } from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import type { FeatureFaceReset } from 'src/repositories/person.repository.js';
@@ -62,7 +54,8 @@ type EventMap = {
   AssetShow: [{ assetId: string; userId: string }];
   AssetTrash: [{ assetId: string; userId: string }];
   AssetDelete: [{ assetId: string; userId: string }];
-  AssetVisibilityUpdate: [{ assetIds: string[]; userId: string; visibility: AssetVisibility }];
+  AssetLockAll: [{ assetIds: string[]; userId: string }];
+  AssetUnlockAll: [{ assetIds: string[]; userId: string }];
   AssetMetadataExtracted: [{ assetId: string; userId: string; source?: JobSource }];
   AssetOcrExtracted: [{ assetId: string; userId: string }];
 

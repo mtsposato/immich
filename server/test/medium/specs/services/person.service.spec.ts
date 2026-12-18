@@ -1533,7 +1533,7 @@ describe(PersonService.name, () => {
     });
   });
 
-  describe('onAssetVisibilityUpdate', () => {
+  describe('onAssetLockAll', () => {
     it('should remove the face data of a locked asset and replace the feature photos it was used for', async () => {
       const { sut, ctx } = setup();
       ctx.getMock(StorageRepository).unlink.mockResolvedValue();
@@ -1555,11 +1555,7 @@ describe(PersonService.name, () => {
         .where('id', '=', locked.id)
         .execute();
 
-      await sut.onAssetVisibilityUpdate({
-        assetIds: [locked.id],
-        userId: user.id,
-        visibility: AssetVisibility.Locked,
-      });
+      await sut.onAssetLockAll({ assetIds: [locked.id], userId: user.id });
 
       await expect(
         ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', locked.id).execute(),
@@ -1584,6 +1580,36 @@ describe(PersonService.name, () => {
       ]);
       expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbnails/user.jpeg');
       expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbnails/member.jpeg');
+    });
+  });
+
+  describe('onAssetUnlockAll', () => {
+    it('should queue face detection only for unlocked assets with a preview that were not analysed yet', async () => {
+      const { sut, ctx } = setup();
+      ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+      const { user } = await ctx.newUser();
+      const newAnalysable = async (facesRecognizedAt: Date | null, withPreview: boolean) => {
+        const { asset } = await ctx.newAsset({ ownerId: user.id });
+        await ctx.newJobStatus({ assetId: asset.id });
+        await ctx.database
+          .updateTable('asset_job_status')
+          .set({ facesRecognizedAt })
+          .where('assetId', '=', asset.id)
+          .execute();
+        if (withPreview) {
+          await ctx.newAssetFile({ assetId: asset.id, type: AssetFileType.Preview, path: `/preview/${asset.id}.jpg` });
+        }
+        return asset;
+      };
+      const pending = await newAnalysable(null, true);
+      const withoutPreview = await newAnalysable(null, false);
+      const analysed = await newAnalysable(new Date(), true);
+
+      await sut.onAssetUnlockAll({ assetIds: [pending.id, withoutPreview.id, analysed.id], userId: user.id });
+
+      expect(ctx.getMock(JobRepository).queueAll).toHaveBeenCalledWith([
+        { name: JobName.AssetDetectFaces, data: { id: pending.id } },
+      ]);
     });
   });
 });
