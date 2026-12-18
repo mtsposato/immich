@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type LeavingClusterGroupMember = { userId: string; clusterGroupId: string };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -797,6 +799,29 @@ export class PersonRepository {
     });
   }
 
+  @GenerateSql({ params: [{ userId: DummyValue.UUID, clusterGroupId: DummyValue.UUID }] })
+  resetFeatureFacesOfLeavingMember({ userId, clusterGroupId }: LeavingClusterGroupMember) {
+    return this.db
+      .with('affected', (db) =>
+        db
+          .selectFrom('person')
+          .innerJoin('user', 'user.id', 'person.ownerId')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where('user.clusterGroupId', '=', clusterGroupId)
+          .where('person.ownerId', '!=', userId)
+          .where('asset.ownerId', '=', userId),
+      )
+      .updateTable('person')
+      .from('affected')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'affected.ownerId')
+      .whereRef('person.personGroupId', '=', 'affected.personGroupId')
+      .returning(['affected.ownerId', 'affected.personGroupId', 'affected.thumbnailPath'])
+      .execute();
+  }
+
   @GenerateSql({ params: [DummyValue.UUID, 2] })
   async createGroups(personGroups: Insertable<PersonGroupTable>[]) {
     if (personGroups.length === 0) {
@@ -918,14 +943,18 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
       .executeTakeFirst();
   }
 

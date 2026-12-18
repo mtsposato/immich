@@ -3,7 +3,7 @@ import { AccessRepository } from 'src/repositories/access.repository.js';
 import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
 import { EventRepository } from 'src/repositories/event.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
-import { PersonRepository } from 'src/repositories/person.repository.js';
+import { PersonId, PersonRepository } from 'src/repositories/person.repository.js';
 import { UserRepository } from 'src/repositories/user.repository.js';
 import { DB } from 'src/schema/index.js';
 import { ClusterGroupService } from 'src/services/cluster-group.service.js';
@@ -37,6 +37,38 @@ const getClusterGroupId = async (ctx: ReturnType<typeof setup>['ctx'], userId: s
 
 const getPeople = (ctx: ReturnType<typeof setup>['ctx'], ownerId: string) =>
   ctx.database.selectFrom('person').selectAll('person').where('person.ownerId', '=', ownerId).execute();
+
+const joinClusterGroup = async (
+  { sut, ctx }: ReturnType<typeof setup>,
+  owner: { id: string },
+  user: { id: string },
+) => {
+  const clusterGroupId = await getClusterGroupId(ctx, owner.id);
+  const { value: request } = await sut.createRequest(factory.auth({ user: owner }), clusterGroupId, {
+    userId: user.id,
+  });
+  await sut.acceptRequest(factory.auth({ user }), request.id);
+  return clusterGroupId;
+};
+
+const newPersonWithFeatureFace = async (
+  ctx: ReturnType<typeof setup>['ctx'],
+  { ownerId, faceOwnerId }: { ownerId: string; faceOwnerId: string },
+) => {
+  const { person } = await ctx.newPerson({ ownerId, thumbnailPath: `/thumbs/${ownerId}.jpeg` });
+  const { asset } = await ctx.newAsset({ ownerId: faceOwnerId });
+  const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+  await ctx.get(PersonRepository).update({ ownerId, personGroupId: person.personGroupId, faceAssetId: assetFace.id });
+  return { person, assetFace };
+};
+
+const getFeature = (ctx: ReturnType<typeof setup>['ctx'], { ownerId, personGroupId }: PersonId) =>
+  ctx.database
+    .selectFrom('person')
+    .select(['person.faceAssetId', 'person.thumbnailPath'])
+    .where('person.ownerId', '=', ownerId)
+    .where('person.personGroupId', '=', personGroupId)
+    .executeTakeFirstOrThrow();
 
 beforeAll(async () => {
   defaultDatabase = await getKyselyDB();
@@ -421,6 +453,71 @@ describe(ClusterGroupService.name, () => {
           { id: faceB.id, personGroupId: movedB!.personGroupId },
         ]),
       );
+    });
+  });
+
+  describe('feature photos of the remaining members', () => {
+    it("should reset the remaining member's feature photo that shows a face of the leaving user", async () => {
+      const context = setup();
+      const { sut, ctx } = context;
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser();
+      const clusterGroupId = await joinClusterGroup(context, ann, bob);
+
+      const { person: annCarla } = await newPersonWithFeatureFace(ctx, { ownerId: ann.id, faceOwnerId: bob.id });
+      await ctx.newPerson({ ownerId: bob.id, personGroupId: annCarla.personGroupId });
+      const { person: annDave, assetFace: annsFace } = await newPersonWithFeatureFace(ctx, {
+        ownerId: ann.id,
+        faceOwnerId: ann.id,
+      });
+
+      await sut.leave(factory.auth({ user: bob }), clusterGroupId);
+
+      await expect(getFeature(ctx, annCarla)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+      await expect(getFeature(ctx, annDave)).resolves.toEqual({
+        faceAssetId: annsFace.id,
+        thumbnailPath: `/thumbs/${ann.id}.jpeg`,
+      });
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFaceReset', {
+        people: [{ ownerId: ann.id, personGroupId: annCarla.personGroupId, thumbnailPath: `/thumbs/${ann.id}.jpeg` }],
+      });
+    });
+
+    it('should not touch people outside the cluster group that is left', async () => {
+      const context = setup();
+      const { sut, ctx } = context;
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser();
+      const { user: eve } = await ctx.newUser();
+      const clusterGroupId = await joinClusterGroup(context, ann, bob);
+
+      const { person: evePerson, assetFace: bobsFace } = await newPersonWithFeatureFace(ctx, {
+        ownerId: eve.id,
+        faceOwnerId: bob.id,
+      });
+
+      await sut.leave(factory.auth({ user: bob }), clusterGroupId);
+
+      await expect(getFeature(ctx, evePerson)).resolves.toEqual({
+        faceAssetId: bobsFace.id,
+        thumbnailPath: `/thumbs/${eve.id}.jpeg`,
+      });
+      expect(ctx.getMock(EventRepository).emit).not.toHaveBeenCalledWith('PersonFeatureFaceReset', expect.anything());
+    });
+
+    it('should reset the feature photos of the old cluster group when joining another one', async () => {
+      const context = setup();
+      const { ctx } = context;
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser();
+      const { user: carol } = await ctx.newUser();
+      await joinClusterGroup(context, ann, bob);
+
+      const { person: annCarla } = await newPersonWithFeatureFace(ctx, { ownerId: ann.id, faceOwnerId: bob.id });
+
+      await joinClusterGroup(context, carol, bob);
+
+      await expect(getFeature(ctx, annCarla)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
     });
   });
 

@@ -1163,6 +1163,37 @@ from
   "mapping"
 commit
 
+-- PersonRepository.resetFeatureFacesOfLeavingMember
+with
+  "affected" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "user" on "user"."id" = "person"."ownerId"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "user"."clusterGroupId" = $1
+      and "person"."ownerId" != $2
+      and "asset"."ownerId" = $3
+  )
+update "person"
+set
+  "faceAssetId" = $4,
+  "thumbnailPath" = $5
+from
+  "affected"
+where
+  "person"."ownerId" = "affected"."ownerId"
+  and "person"."personGroupId" = "affected"."personGroupId"
+returning
+  "affected"."ownerId",
+  "affected"."personGroupId",
+  "affected"."thumbnailPath"
+
 -- PersonRepository.createGroups
 insert into
   "person_group" (
@@ -1373,10 +1404,14 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $2
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" in ($3, $4)
 
 -- PersonRepository.getLatestFaceDate
 select
