@@ -339,6 +339,30 @@ describe(PersonRepository.name, () => {
         }),
       );
     });
+
+    it('should not crop from a photo that is not an own visible photo of the owner', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { user: other } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+
+      const featureFaceOn = async (asset: { ownerId: string; visibility?: AssetVisibility; deletedAt?: Date }) => {
+        const { asset: photo } = await ctx.newAsset(asset);
+        const { assetFace } = await ctx.newAssetFace({ assetId: photo.id, personGroupId: person.personGroupId });
+        await ctx.database
+          .updateTable('person')
+          .set({ faceAssetId: assetFace.id })
+          .where('ownerId', '=', person.ownerId)
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+        return sut.getDataForThumbnailGenerationJob(person);
+      };
+
+      await expect(featureFaceOn({ ownerId: user.id })).resolves.toBeDefined();
+      await expect(featureFaceOn({ ownerId: other.id })).resolves.toBeUndefined();
+      await expect(featureFaceOn({ ownerId: user.id, visibility: AssetVisibility.Locked })).resolves.toBeUndefined();
+      await expect(featureFaceOn({ ownerId: user.id, deletedAt: new Date() })).resolves.toBeUndefined();
+    });
   });
 
   describe('forBirthdayMemories', () => {
@@ -440,8 +464,34 @@ describe(PersonRepository.name, () => {
       await ctx.newAssetFace({ assetId: asset.id, deletedAt: new Date(), personGroupId: person.personGroupId });
 
       await expect(
-        sut.getForFeatureFaceUpdate({ personGroupId: person.personGroupId, assetId: asset.id }),
+        sut.getForFeatureFaceUpdate({ ownerId: user.id, personGroupId: person.personGroupId, assetId: asset.id }),
       ).resolves.toEqual(undefined);
+    });
+
+    it('should only accept a face from the owner own visible photos', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { user: other } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+      const { personGroupId } = person;
+
+      const faceOn = async (asset: { ownerId: string; visibility?: AssetVisibility; deletedAt?: Date }) => {
+        const { asset: photo } = await ctx.newAsset(asset);
+        await ctx.newAssetFace({ assetId: photo.id, personGroupId });
+        return photo.id;
+      };
+      const own = await faceOn({ ownerId: user.id });
+      const archived = await faceOn({ ownerId: user.id, visibility: AssetVisibility.Archive });
+      const locked = await faceOn({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      const trashed = await faceOn({ ownerId: user.id, deletedAt: new Date() });
+      const othersPhoto = await faceOn({ ownerId: other.id });
+
+      const pick = (assetId: string) => sut.getForFeatureFaceUpdate({ ownerId: user.id, personGroupId, assetId });
+      await expect(pick(own)).resolves.toBeDefined();
+      await expect(pick(archived)).resolves.toBeDefined();
+      await expect(pick(locked)).resolves.toBeUndefined();
+      await expect(pick(trashed)).resolves.toBeUndefined();
+      await expect(pick(othersPhoto)).resolves.toBeUndefined();
     });
   });
 

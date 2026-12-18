@@ -47,6 +47,31 @@ describe(VersionService.name, () => {
       expect(mocks.versionHistory.create).not.toHaveBeenCalled();
     });
 
+    it('should queue a person cleanup after an upgrade', async () => {
+      mocks.versionHistory.getLatest.mockResolvedValue({
+        id: 'version-1',
+        createdAt: new Date(),
+        version: '2.9.0',
+      });
+      mocks.versionHistory.create.mockResolvedValue(factory.versionHistory());
+
+      await expect(sut.onBootstrap()).resolves.toBeUndefined();
+
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.PersonCleanup });
+    });
+
+    it('should not queue a person cleanup without an upgrade', async () => {
+      mocks.versionHistory.getLatest.mockResolvedValue({
+        id: 'version-1',
+        createdAt: new Date(),
+        version: '3.0.0',
+      });
+
+      await expect(sut.onBootstrap()).resolves.toBeUndefined();
+
+      expect(mocks.job.queue).not.toHaveBeenCalledWith({ name: JobName.PersonCleanup });
+    });
+
     it('should create a version check cron job when the database lock is acquired', async () => {
       mocks.database.tryLock.mockResolvedValue(true);
       mocks.versionHistory.getLatest.mockResolvedValue({

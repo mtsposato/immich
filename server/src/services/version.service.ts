@@ -70,6 +70,7 @@ export class VersionService extends BaseService {
 
       this.logger.log(`Adding ${current} to upgrade history`);
       await this.versionRepository.create({ version: current });
+      await this.jobRepository.queue({ name: JobName.PersonCleanup });
 
       const isNeedsNewMemories = lt(previousVersion, '1.129.0');
       if (isNeedsNewMemories) {

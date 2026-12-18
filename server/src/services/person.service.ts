@@ -43,7 +43,7 @@ import {
 } from 'src/enum.js';
 import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import { PersonId, RevokedFeatureFace } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -54,7 +54,13 @@ import { getDimensions, getMyPartnerIds } from 'src/utils/asset.util.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { isHttpException } from 'src/utils/logger.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
-import { batched, findOrFail, hasSomeDefined, isFacialRecognitionEnabled } from 'src/utils/misc.js';
+import {
+  batched,
+  findOrFail,
+  hasSomeDefined,
+  isFaceImportEnabled,
+  isFacialRecognitionEnabled,
+} from 'src/utils/misc.js';
 import { Point, transformPoints } from 'src/utils/transform.js';
 
 const personKey = ({ ownerId, personGroupId }: PersonId) => `${ownerId}/${personGroupId}`;
@@ -183,12 +189,71 @@ export class PersonService extends BaseService {
 
   @OnEvent({ name: 'PersonFeatureFaceRevoke' })
   async onPersonFeatureFaceRevoke({ people }: ArgOf<'PersonFeatureFaceRevoke'>) {
-    await Promise.all(
+    await this.replaceRevokedFeatureFaces(people);
+  }
+
+  @OnEvent({ name: 'AssetVisibilityUpdateAll' })
+  async onAssetVisibilityUpdateAll({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdateAll'>) {
+    if (visibility === AssetVisibility.Locked) {
+      await this.removeDisallowedFaceData(assetIds);
+      return;
+    }
+
+    const { machineLearning, metadata } = await this.getConfig({ withCache: true });
+    const isDetectionEnabled = isFacialRecognitionEnabled(machineLearning);
+    const isImportEnabled = isFaceImportEnabled(metadata);
+    if (!isDetectionEnabled && !isImportEnabled) {
+      return;
+    }
+
+    const jobs: JobItem[] = [];
+    for (const { id } of await this.assetJobRepository.getPendingForDetectFaces(assetIds)) {
+      if (isDetectionEnabled) {
+        jobs.push({ name: JobName.AssetDetectFaces, data: { id } });
+      }
+      if (isImportEnabled) {
+        jobs.push({ name: JobName.AssetExtractMetadata, data: { id } });
+      }
+    }
+
+    if (jobs.length > 0) {
+      await this.jobRepository.queueAll(jobs);
+    }
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetTrashAll({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    const revoked = await this.personRepository.revokeInvalidFeatureFaces(assetIds);
+    await this.replaceRevokedFeatureFaces(revoked);
+  }
+
+  private async removeDisallowedFaceData(assetIds?: string[]) {
+    const revoked = await this.personRepository.revokeInvalidFeatureFaces(assetIds);
+    await this.personRepository.deleteFacesOfLockedAssets(assetIds);
+    await this.replaceRevokedFeatureFaces(revoked);
+  }
+
+  private async replaceRevokedFeatureFaces(people: RevokedFeatureFace[]) {
+    if (people.length === 0) {
+      return;
+    }
+
+    const unlinked = await Promise.allSettled(
       people
         .filter(({ thumbnailPath }) => !!thumbnailPath)
         .map(({ thumbnailPath }) => this.storageRepository.unlink(thumbnailPath)),
     );
-    await this.createNewFeaturePhoto(people.map(({ ownerId, personGroupId }) => ({ ownerId, personGroupId })));
+    for (const result of unlinked) {
+      if (result.status === 'rejected') {
+        this.logger.error(`Unable to delete a revoked person thumbnail: ${result.reason}`);
+      }
+    }
+
+    try {
+      await this.createNewFeaturePhoto(people.map(({ ownerId, personGroupId }) => ({ ownerId, personGroupId })));
+    } catch (error: Error | any) {
+      this.logger.error(`Unable to pick new feature photos, missing thumbnails will pick them: ${error}`, error?.stack);
+    }
   }
 
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
@@ -274,7 +339,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -355,6 +424,8 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    await this.removeDisallowedFaceData();
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
@@ -804,6 +875,10 @@ export class PersonService extends BaseService {
 
     if (!asset) {
       throw new NotFoundException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked) {
+      throw new BadRequestException('Cannot add a face to an asset in the locked folder');
     }
 
     const edits = asset.edits || [];

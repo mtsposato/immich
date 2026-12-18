@@ -62,11 +62,24 @@ describe(VersionService.name, () => {
       const { sut, ctx } = setup();
       const jobMock = ctx.getMock(JobRepository);
       const versionHistoryRepo = ctx.get(VersionHistoryRepository);
+      jobMock.queue.mockResolvedValue(void 0);
 
       await versionHistoryRepo.create({ version: 'v1.129.0' });
       await sut.onBootstrap();
 
-      expect(jobMock.queue).not.toHaveBeenCalled();
+      expect(jobMock.queue).not.toHaveBeenCalledWith({ name: JobName.MemoryGenerate });
+    });
+
+    it('should queue a person cleanup on an upgrade', async () => {
+      const { sut, ctx } = setup();
+      const jobMock = ctx.getMock(JobRepository);
+      const versionHistoryRepo = ctx.get(VersionHistoryRepository);
+      jobMock.queue.mockResolvedValue(void 0);
+
+      await versionHistoryRepo.create({ version: 'v1.129.0' });
+      await sut.onBootstrap();
+
+      expect(jobMock.queue).toHaveBeenCalledWith({ name: JobName.PersonCleanup });
     });
   });
 });

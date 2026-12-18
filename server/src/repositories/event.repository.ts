@@ -6,7 +6,15 @@ import { Asset } from 'src/database.js';
 import { EventConfig } from 'src/decorators.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { SystemConfig } from 'src/dtos/config.dto.js';
-import { ImmichWorker, JobStatus, MetadataKey, QueueName, UserAvatarColor, UserStatus } from 'src/enum.js';
+import {
+  AssetVisibility,
+  ImmichWorker,
+  JobStatus,
+  MetadataKey,
+  QueueName,
+  UserAvatarColor,
+  UserStatus,
+} from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import type { JobItem, JobSource, UploadFile } from 'src/types.js';
@@ -62,6 +70,7 @@ type EventMap = {
   AssetTrashAll: [{ assetIds: string[]; userId: string }];
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];
+  AssetVisibilityUpdateAll: [{ assetIds: string[]; userId: string; visibility: AssetVisibility }];
 
   /** a worker receives a job and emits this event to run it */
   JobRun: [QueueName, JobItem];

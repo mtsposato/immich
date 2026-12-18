@@ -452,6 +452,16 @@ export class AssetJobRepository {
       .stream();
   }
 
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  getPendingForDetectFaces(ids: string[]) {
+    return this.assetsWithPreviews()
+      .where('asset.id', '=', anyUuid(ids))
+      .where('asset.visibility', '!=', AssetVisibility.Locked)
+      .where('job_status.facesRecognizedAt', 'is', null)
+      .select(['asset.id'])
+      .execute();
+  }
+
   @GenerateSql({ params: [], stream: true })
   streamForOcrJob(force?: boolean) {
     return this.db

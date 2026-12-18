@@ -834,6 +834,9 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = "person"."ownerId"
+  and "asset"."visibility" in ($3, $4)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1228,6 +1231,89 @@ returning
   "crossing"."thumbnailPath"
 commit
 
+-- PersonRepository.revokeInvalidFeatureFaces
+with
+  "revoked" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+    where
+      "person"."faceAssetId" in (
+        select
+          "asset_face"."id"
+        from
+          "asset_face"
+        where
+          "asset_face"."assetId" = any ($1::uuid[])
+      )
+      and (
+        (
+          "person"."faceAssetId" is null
+          and "person"."thumbnailPath" != $2
+        )
+        or (
+          "person"."faceAssetId" is not null
+          and not exists (
+            select
+            from
+              "asset_face"
+              inner join "asset" on "asset"."id" = "asset_face"."assetId"
+            where
+              "asset_face"."id" = "person"."faceAssetId"
+              and "asset"."ownerId" = "person"."ownerId"
+              and "asset_face"."deletedAt" is null
+              and "asset"."visibility" in ($3, $4)
+              and "asset"."deletedAt" is null
+          )
+        )
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $5,
+  "thumbnailPath" = $6
+from
+  "revoked"
+where
+  "person"."ownerId" = "revoked"."ownerId"
+  and "person"."personGroupId" = "revoked"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "revoked"."thumbnailPath"
+
+-- PersonRepository.deleteFacesOfLockedAssets
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $1
+      and "asset"."id" = any ($2::uuid[])
+  )
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."facesRecognizedAt" is not null
+  and "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $2
+      and "asset"."id" = any ($3::uuid[])
+  )
+commit
+
 -- PersonRepository.createGroups
 insert into
   "person_group" (
@@ -1482,6 +1568,9 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = $4
+  and "asset"."visibility" in ($5, $6)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson
 select
