@@ -1101,6 +1101,19 @@ returning
 
 -- PersonRepository.reassignCluster
 begin
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  "asset_face"
+where
+  "asset_face"."id" = "person"."faceAssetId"
+  and "asset_face"."ownerId" != "person"."ownerId"
+  and (
+    "person"."ownerId" = $3
+    or "asset_face"."ownerId" = $4
+  )
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1375,8 +1388,11 @@ from
   "asset_face"
 where
   "asset_face"."personGroupId" = $1
+  and "asset_face"."ownerId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" = 'timeline'
+  and "asset_face"."assetDeletedAt" is null
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1388,6 +1404,48 @@ from
 delete from "asset_face"
 where
   "asset_face"."id" = $1
+
+-- PersonRepository.removeFaceAnalysis
+begin
+select
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."thumbnailPath"
+from
+  "person"
+where
+  "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+    where
+      "asset_face"."assetId" = any ($1::uuid[])
+  )
+for update
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+where
+  "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+    where
+      "asset_face"."assetId" = any ($3::uuid[])
+  )
+delete from "asset_face"
+where
+  "asset_face"."assetId" = any ($1::uuid[])
+  and "asset_face"."sourceType" = 'machine-learning'
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" = any ($2::uuid[])
+commit
 
 -- PersonRepository.softDeleteAssetFaces
 begin

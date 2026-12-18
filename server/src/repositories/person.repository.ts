@@ -707,6 +707,15 @@ export class PersonRepository {
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
   async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
     await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('person')
+        .set({ faceAssetId: null, thumbnailPath: '' })
+        .from('asset_face')
+        .whereRef('asset_face.id', '=', 'person.faceAssetId')
+        .whereRef('asset_face.ownerId', '!=', 'person.ownerId')
+        .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset_face.ownerId', '=', userId)]))
+        .execute();
+
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -918,14 +927,17 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 
@@ -946,6 +958,47 @@ export class PersonRepository {
   @GenerateSql({ params: [DummyValue.UUID] })
   async deleteAssetFace(id: string): Promise<void> {
     await this.db.deleteFrom('asset_face').where('asset_face.id', '=', id).execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  async removeFaceAnalysis(assetIds: string[]) {
+    if (assetIds.length === 0) {
+      return [];
+    }
+
+    return this.db.transaction().execute(async (trx) => {
+      const assetFaceIds = trx
+        .selectFrom('asset_face')
+        .select('asset_face.id')
+        .where('asset_face.assetId', '=', anyUuid(assetIds));
+
+      const people = await trx
+        .selectFrom('person')
+        .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+        .where('person.faceAssetId', 'in', assetFaceIds)
+        .forUpdate()
+        .execute();
+
+      await trx
+        .updateTable('person')
+        .set({ faceAssetId: null, thumbnailPath: '' })
+        .where('person.faceAssetId', 'in', assetFaceIds)
+        .execute();
+
+      await trx
+        .deleteFrom('asset_face')
+        .where('asset_face.assetId', '=', anyUuid(assetIds))
+        .where('asset_face.sourceType', '=', sql.lit(SourceType.MachineLearning))
+        .execute();
+
+      await trx
+        .updateTable('asset_job_status')
+        .set({ facesRecognizedAt: null })
+        .where('asset_job_status.assetId', '=', anyUuid(assetIds))
+        .execute();
+
+      return people;
+    });
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })

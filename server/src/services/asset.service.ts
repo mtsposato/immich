@@ -116,6 +116,14 @@ export class AssetService extends BaseService {
       throw new BadRequestException('Asset not found');
     }
 
+    if (rest.visibility !== undefined) {
+      await this.eventRepository.emit('AssetVisibilityUpdateAll', {
+        assetIds: [id],
+        userId: auth.user.id,
+        visibility: rest.visibility,
+      });
+    }
+
     if (!wroteMetadata) {
       this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
     }
@@ -174,6 +182,10 @@ export class AssetService extends BaseService {
 
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
+    }
+
+    if (visibility !== undefined) {
+      await this.eventRepository.emit('AssetVisibilityUpdateAll', { assetIds: ids, userId: auth.user.id, visibility });
     }
 
     if (shouldWriteSidecar) {

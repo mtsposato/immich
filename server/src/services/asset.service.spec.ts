@@ -195,6 +195,21 @@ describe(AssetService.name, () => {
       );
     });
 
+    it('should emit a visibility update event when the visibility changes', async () => {
+      const asset = AssetFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
+      mocks.asset.getById.mockResolvedValue(getForAsset(asset));
+      mocks.asset.update.mockResolvedValue(getForAsset(asset));
+
+      await sut.update(authStub.admin, asset.id, { visibility: AssetVisibility.Locked });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetVisibilityUpdateAll', {
+        assetIds: [asset.id],
+        userId: authStub.admin.user.id,
+        visibility: AssetVisibility.Locked,
+      });
+    });
+
     it('should update the exif description', async () => {
       const asset = AssetFactory.create();
       mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
@@ -398,6 +413,28 @@ describe(AssetService.name, () => {
       expect(mocks.asset.updateAll).toHaveBeenCalledWith(['asset-1', 'asset-2'], {
         visibility: AssetVisibility.Archive,
       });
+    });
+
+    it('should emit a visibility update event when the visibility changes', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetVisibilityUpdateAll', {
+        assetIds: ['asset-1', 'asset-2'],
+        userId: auth.user.id,
+        visibility: AssetVisibility.Locked,
+      });
+    });
+
+    it('should not emit a visibility update event when the visibility is unchanged', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.updateAll(auth, { ids: ['asset-1'], isFavorite: true });
+
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetVisibilityUpdateAll', expect.anything());
     });
 
     it('should emit a websocket event if a sidecar write is not necessary', async () => {

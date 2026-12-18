@@ -445,10 +445,21 @@ export class AssetJobRepository {
   @GenerateSql({ params: [], stream: true })
   streamForDetectFacesJob(force?: boolean) {
     return this.assetsWithPreviews()
+      .where('asset.visibility', '!=', AssetVisibility.Locked)
       .$if(force === false, (qb) => qb.where('job_status.facesRecognizedAt', 'is', null))
       .select(['asset.id'])
       .orderBy('asset.fileCreatedAt', 'desc')
       .stream();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  getWithoutFaceDetection(ids: string[]) {
+    return this.assetsWithPreviews()
+      .select(['asset.id'])
+      .where('asset.id', '=', anyUuid(ids))
+      .where('asset.visibility', '!=', AssetVisibility.Locked)
+      .where('job_status.facesRecognizedAt', 'is', null)
+      .execute();
   }
 
   @GenerateSql({ params: [], stream: true })

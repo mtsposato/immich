@@ -1,6 +1,7 @@
 import { Kysely } from 'kysely';
 import { PersonUserRole } from 'src/dtos/person.dto.js';
 import { AssetFileType, AssetVisibility, UserMetadataKey } from 'src/enum.js';
+import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { PersonUserRepository } from 'src/repositories/person-user.repository.js';
 import { PersonRepository, type PersonSearchOptions } from 'src/repositories/person.repository.js';
@@ -287,6 +288,53 @@ describe(PersonRepository.name, () => {
 
       const groups = await ctx.database.selectFrom('person_group').select('person_group.id').execute();
       expect(groups.map(({ id }) => id)).toEqual([keptPerson.personGroupId]);
+    });
+  });
+
+  describe('reassignCluster', () => {
+    it("should clear feature photos that cross the moving user's ownership", async () => {
+      const { ctx, sut } = setup();
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+      const { person: annCarla } = await ctx.newPerson({ ownerId: ann.id, thumbnailPath: '/thumbs/ann.jpg' });
+      const personGroupId = annCarla.personGroupId;
+      const { person: bobCarla } = await ctx.newPerson({
+        ownerId: bob.id,
+        personGroupId,
+        thumbnailPath: '/thumbs/bob.jpg',
+      });
+      const { asset: annsPhoto } = await ctx.newAsset({ ownerId: ann.id });
+      const { asset: annsOtherPhoto } = await ctx.newAsset({ ownerId: ann.id });
+      const { assetFace: annsFace } = await ctx.newAssetFace({ assetId: annsPhoto.id, personGroupId });
+      const { assetFace: annsOtherFace } = await ctx.newAssetFace({ assetId: annsOtherPhoto.id, personGroupId });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: annsOtherFace.id })
+        .where('ownerId', '=', ann.id)
+        .where('personGroupId', '=', personGroupId)
+        .execute();
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: annsFace.id })
+        .where('ownerId', '=', bob.id)
+        .where('personGroupId', '=', bobCarla.personGroupId)
+        .execute();
+      const { id: newClusterId } = await ctx.get(ClusterGroupRepository).create();
+
+      await sut.reassignCluster({ userId: bob.id, newClusterId });
+
+      const featurePhotos = await ctx.database
+        .selectFrom('person')
+        .select(['ownerId', 'faceAssetId', 'thumbnailPath'])
+        .where('ownerId', 'in', [ann.id, bob.id])
+        .execute();
+      expect(featurePhotos).toHaveLength(2);
+      expect(featurePhotos).toEqual(
+        expect.arrayContaining([
+          { ownerId: ann.id, faceAssetId: annsOtherFace.id, thumbnailPath: '/thumbs/ann.jpg' },
+          { ownerId: bob.id, faceAssetId: null, thumbnailPath: '' },
+        ]),
+      );
     });
   });
 

@@ -212,6 +212,14 @@ export class DuplicateService extends BaseService {
       }
 
       await this.assetRepository.updateAll(idsToKeep, { duplicateId: null, ...assetUpdate });
+
+      if (assetUpdate.visibility !== undefined) {
+        await this.eventRepository.emit('AssetVisibilityUpdateAll', {
+          assetIds: idsToKeep,
+          userId: auth.user.id,
+          visibility: assetUpdate.visibility,
+        });
+      }
     } else if (idsToKeep.length > 0) {
       await this.assetRepository.updateAll(idsToKeep, { duplicateId: null });
     }

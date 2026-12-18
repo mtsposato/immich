@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,6 +41,7 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -167,7 +168,7 @@ export class PersonService extends BaseService {
 
     const jobs: JobItem[] = [];
     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
+      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
 
       if (!assetFace) {
         continue;
@@ -341,6 +342,42 @@ export class PersonService extends BaseService {
     this.logger.debug(`Deleted ${groupIds.length} people`);
   }
 
+  @OnEvent({ name: 'AssetVisibilityUpdateAll' })
+  async onAssetVisibilityUpdate({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdateAll'>) {
+    if (visibility === AssetVisibility.Locked) {
+      await this.removeFaceAnalysis(assetIds);
+      return;
+    }
+
+    if (visibility === AssetVisibility.Timeline || visibility === AssetVisibility.Archive) {
+      await this.queueMissingFaceDetection(assetIds);
+    }
+  }
+
+  private async removeFaceAnalysis(assetIds: string[]) {
+    const people = await this.personRepository.removeFaceAnalysis(assetIds);
+    if (people.length === 0) {
+      return;
+    }
+
+    await Promise.all(
+      people
+        .filter(({ thumbnailPath }) => !!thumbnailPath)
+        .map(({ thumbnailPath }) => this.storageRepository.unlink(thumbnailPath)),
+    );
+    await this.createNewFeaturePhoto(people);
+  }
+
+  private async queueMissingFaceDetection(assetIds: string[]) {
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    const assets = await this.assetJobRepository.getWithoutFaceDetection(assetIds);
+    await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
@@ -394,7 +431,7 @@ export class PersonService extends BaseService {
       return JobStatus.Failed;
     }
 
-    if (asset.visibility === AssetVisibility.Hidden) {
+    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
       return JobStatus.Skipped;
     }
 
@@ -579,6 +616,11 @@ export class PersonService extends BaseService {
 
       if (face.sourceType !== SourceType.MachineLearning) {
         this.logger.warn(`Skipping face ${id} due to source ${face.sourceType}`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} because its asset is in the locked folder`);
         return JobStatus.Skipped;
       }
 
