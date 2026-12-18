@@ -1295,6 +1295,45 @@ describe(PersonService.name, () => {
       expect(mocks.person.reassignFace).not.toHaveBeenCalled();
       expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
     });
+
+    it('should log when a face is removed from the photo', async () => {
+      const asset = AssetFactory.from().face().file({ type: AssetFileType.Preview }).exif().build();
+
+      mocks.machineLearning.detectFaces.mockResolvedValue({ faces: [], imageHeight: 500, imageWidth: 400 });
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+      mocks.person.refreshFaces.mockResolvedValue();
+
+      await sut.handleDetectFaces({ id: asset.id });
+
+      expect(mocks.logger.log).toHaveBeenCalledExactlyOnceWith(`ML workflow ended for asset ${asset.id}`);
+    });
+
+    it('should log when a new face is detected in the photo', async () => {
+      const asset = AssetFactory.from().file({ type: AssetFileType.Preview }).exif().build();
+      const face = AssetFaceFactory.create({ assetId: asset.id });
+
+      mocks.crypto.randomUUID.mockReturnValue(face.id);
+      mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+      mocks.person.refreshFaces.mockResolvedValue();
+
+      await sut.handleDetectFaces({ id: asset.id });
+
+      expect(mocks.logger.log).toHaveBeenCalledExactlyOnceWith(`ML workflow ended for asset ${asset.id}`);
+    });
+
+    it('should log when an embedding is added to an existing face', async () => {
+      const face = AssetFaceFactory.create({ sourceType: SourceType.Exif });
+      const asset = AssetFactory.from().face(face).file({ type: AssetFileType.Preview }).exif().build();
+
+      mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+      mocks.person.refreshFaces.mockResolvedValue();
+
+      await sut.handleDetectFaces({ id: asset.id });
+
+      expect(mocks.logger.log).toHaveBeenCalledExactlyOnceWith(`ML workflow ended for asset ${asset.id}`);
+    });
   });
 
   describe('handleRecognizeFaces', () => {
