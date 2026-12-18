@@ -1136,37 +1136,6 @@ returning
 
 -- PersonRepository.reassignCluster
 begin
-update "person"
-set
-  "faceAssetId" = $1,
-  "thumbnailPath" = $2
-from
-  (
-    select
-      "person"."ownerId",
-      "person"."personGroupId",
-      "person"."thumbnailPath"
-    from
-      "person"
-      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
-    where
-      not (
-        "asset_face"."ownerId" = "person"."ownerId"
-        and "asset_face"."assetVisibility" in ('archive', 'timeline')
-        and "asset_face"."assetDeletedAt" is null
-      )
-      and (
-        "person"."ownerId" = $3
-        or "asset_face"."ownerId" = $4
-      )
-  ) as "stale"
-where
-  "person"."ownerId" = "stale"."ownerId"
-  and "person"."personGroupId" = "stale"."personGroupId"
-returning
-  "person"."ownerId",
-  "person"."personGroupId",
-  "stale"."thumbnailPath"
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1227,6 +1196,37 @@ select
   "mapping"."newId"
 from
   "mapping"
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+    where
+      not (
+        "asset_face"."ownerId" = "person"."ownerId"
+        and "asset_face"."assetVisibility" in ('archive', 'timeline')
+        and "asset_face"."assetDeletedAt" is null
+      )
+      and (
+        "person"."ownerId" = $3
+        or "asset_face"."ownerId" = $4
+      )
+  ) as "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "stale"."thumbnailPath"
 commit
 
 -- PersonRepository.createGroups
@@ -1540,6 +1540,9 @@ from
 where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
+  and "asset_face"."ownerId" = $4
+  and "asset_face"."assetVisibility" in ('archive', 'timeline')
+  and "asset_face"."assetDeletedAt" is null
   and "asset_face"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson

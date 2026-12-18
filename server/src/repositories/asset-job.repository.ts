@@ -237,6 +237,15 @@ export class AssetJobRepository {
       .$call(withExifInner)
       .select((eb) => withFaces(eb, true, true))
       .select((eb) =>
+        jsonArrayFrom(
+          eb
+            .selectFrom('face_search')
+            .innerJoin('asset_face', 'asset_face.id', 'face_search.faceId')
+            .select('face_search.faceId')
+            .whereRef('asset_face.assetId', '=', 'asset.id'),
+        ).as('embeddedFaces'),
+      )
+      .select((eb) =>
         jsonObjectFrom(
           eb
             .selectFrom('asset_file')

@@ -1,7 +1,7 @@
 import { Selectable, ShallowDehydrateObject } from 'kysely';
 import { MapAsset } from 'src/dtos/asset-response.dto.js';
 import { AssetEditActionItem } from 'src/dtos/editing.dto.js';
-import { AssetFileType } from 'src/enum.js';
+import { AssetFileType, SourceType } from 'src/enum.js';
 import { FaceSearchResult } from 'src/repositories/search.repository.js';
 import { ActivityTable } from 'src/schema/tables/activity.table.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
@@ -189,6 +189,9 @@ export const getForDetectedFaces = (asset: ReturnType<AssetFactory['build']>) =>
   visibility: asset.visibility,
   exifInfo: getDehydrated(asset.exifInfo),
   faces: asset.faces.map((face) => getDehydrated(face)),
+  embeddedFaces: asset.faces
+    .filter((face) => face.sourceType === SourceType.MachineLearning)
+    .map((face) => ({ faceId: face.id })),
   previewFile: asset.files
     .filter((file) => file.type === AssetFileType.Preview)
     .toSorted((a) => (a.isEdited ? -1 : 1))

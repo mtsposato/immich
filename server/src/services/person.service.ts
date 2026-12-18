@@ -196,6 +196,11 @@ export class PersonService extends BaseService {
     await this.replaceFeaturePhotos(await this.personRepository.resetFeatureFacesOfAssets(assetIds));
   }
 
+  @OnEvent({ name: 'AssetUnlockAll' })
+  async onAssetsUnlock({ assetIds }: ArgOf<'AssetUnlockAll'>) {
+    await this.jobRepository.queueAll(assetIds.map((id) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
   @OnEvent({ name: 'PersonFeatureFaceReset' })
   async onFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceReset'>) {
     await this.replaceFeaturePhotos(people);
@@ -294,9 +299,15 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
-        throw new BadRequestException('Invalid assetId for feature face or asset is offline');
+        throw new BadRequestException(
+          'Invalid assetId for feature face: the asset must be your own and not offline, locked or trashed',
+        );
       }
 
       faceId = face.id;
@@ -438,6 +449,7 @@ export class PersonService extends BaseService {
     const facesToAdd: (Insertable<AssetFaceTable> & { id: string })[] = [];
     const embeddings: FaceSearchTable[] = [];
     const mlFaceIds = new Set<string>();
+    const embeddedFaceIds = new Set(asset.embeddedFaces.map(({ faceId }) => faceId));
 
     for (const face of asset.faces) {
       if (face.sourceType === SourceType.MachineLearning) {
@@ -450,9 +462,13 @@ export class PersonService extends BaseService {
       // prefer metadata faces over machine learning duplicates
       const match = matches.find((face) => face.sourceType !== SourceType.MachineLearning) ?? matches[0];
 
-      if (match && !mlFaceIds.delete(match.id)) {
-        embeddings.push({ faceId: match.id, embedding });
-      } else if (!match) {
+      if (match) {
+        mlFaceIds.delete(match.id);
+        if (!embeddedFaceIds.has(match.id)) {
+          embeddedFaceIds.add(match.id);
+          embeddings.push({ faceId: match.id, embedding });
+        }
+      } else {
         const faceId = this.cryptoRepository.randomUUID();
         facesToAdd.push({
           id: faceId,

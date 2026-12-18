@@ -61,8 +61,8 @@ type EventMap = {
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];
   AssetLockAll: [{ assetIds: string[]; userId: string }];
+  AssetUnlockAll: [{ assetIds: string[]; userId: string }];
 
-  // person events
   PersonFeatureFaceReset: [{ people: StaleFeatureFace[] }];
 
   /** a worker receives a job and emits this event to run it */

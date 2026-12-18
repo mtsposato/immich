@@ -588,6 +588,20 @@ select
   ) as "faces",
   (
     select
+      coalesce(json_agg(agg), '[]')
+    from
+      (
+        select
+          "face_search"."faceId"
+        from
+          "face_search"
+          inner join "asset_face" on "asset_face"."id" = "face_search"."faceId"
+        where
+          "asset_face"."assetId" = "asset"."id"
+      ) as agg
+  ) as "embeddedFaces",
+  (
+    select
       to_json(obj)
     from
       (

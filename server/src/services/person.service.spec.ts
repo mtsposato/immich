@@ -482,6 +482,7 @@ describe(PersonService.name, () => {
         faceAssetId: face.id,
       });
       expect(mocks.person.getForFeatureFaceUpdate).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
         assetId: face.assetId,
         personGroupId: person.personGroupId,
       });

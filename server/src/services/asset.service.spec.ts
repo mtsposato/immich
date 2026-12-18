@@ -413,6 +413,18 @@ describe(AssetService.name, () => {
       });
     });
 
+    it('should emit an unlock event for assets that leave the locked folder', async () => {
+      const auth = AuthFactory.create();
+      const locked = AssetFactory.from({ visibility: AssetVisibility.Locked }).owner(auth.user).build();
+      const archived = AssetFactory.from({ visibility: AssetVisibility.Archive }).owner(auth.user).build();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([locked.id, archived.id]));
+      mocks.asset.getByIds.mockResolvedValue([locked, archived]);
+
+      await sut.updateAll(auth, { ids: [locked.id, archived.id], visibility: AssetVisibility.Timeline });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetUnlockAll', { assetIds: [locked.id], userId: auth.user.id });
+    });
+
     it('should not emit a lock event for other visibility changes', async () => {
       const auth = AuthFactory.create();
       mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));

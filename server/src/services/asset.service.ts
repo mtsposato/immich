@@ -102,6 +102,7 @@ export class AssetService extends BaseService {
 
     const wroteMetadata = await this.updateExif({ id, description, dateTimeOriginal, latitude, longitude, rating });
 
+    const unlockedIds = await this.getIdsToUnlock([id], rest.visibility);
     const asset = await this.assetRepository.update({ id, ...rest });
 
     if (previousMotion && asset) {
@@ -118,6 +119,10 @@ export class AssetService extends BaseService {
 
     if (rest.visibility === AssetVisibility.Locked) {
       await this.eventRepository.emit('AssetLockAll', { assetIds: [id], userId: auth.user.id });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: unlockedIds, userId: auth.user.id });
     }
 
     if (!wroteMetadata) {
@@ -172,6 +177,7 @@ export class AssetService extends BaseService {
       shouldWriteSidecar = true;
     }
 
+    const unlockedIds = await this.getIdsToUnlock(ids, visibility);
     if (Object.keys(assetDto).length > 0) {
       await this.assetRepository.updateAll(ids, assetDto);
     }
@@ -179,6 +185,10 @@ export class AssetService extends BaseService {
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
       await this.eventRepository.emit('AssetLockAll', { assetIds: ids, userId: auth.user.id });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: unlockedIds, userId: auth.user.id });
     }
 
     if (shouldWriteSidecar) {
@@ -189,6 +199,15 @@ export class AssetService extends BaseService {
         this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
       }
     }
+  }
+
+  private async getIdsToUnlock(ids: string[], visibility?: AssetVisibility) {
+    if (visibility === undefined || visibility === AssetVisibility.Locked) {
+      return [];
+    }
+
+    const assets = await this.assetRepository.getByIds(ids);
+    return assets.filter((asset) => asset.visibility === AssetVisibility.Locked).map((asset) => asset.id);
   }
 
   async copy(

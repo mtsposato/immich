@@ -338,6 +338,11 @@ export const asset_face_update_asset_state = registerFunction({
         SELECT "id", "assetId"
         FROM asset_face
         WHERE "assetId" = NEW."id";
+        DELETE FROM face_search
+        WHERE "faceId" IN (SELECT "id" FROM asset_face WHERE "assetId" = NEW."id");
+        UPDATE asset_job_status
+        SET "facesRecognizedAt" = NULL
+        WHERE "assetId" = NEW."id";
       ELSIF OLD."visibility" = 'locked' AND NEW."visibility" != 'locked' THEN
         UPDATE asset_face
         SET "updatedAt" = clock_timestamp()

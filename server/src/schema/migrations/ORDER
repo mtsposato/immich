@@ -103,4 +103,4 @@
 1792517020180-AddUpdateIdIndexes
 1792568637987-AddAssetOwnerIdUpdateIdIndex
 1795183741241-RemoveEmbeddingsOfDeletedFaces
-1797618980819-HideLockedFacesFromClusterSync
+1797619920533-HideLockedFacesFromClusterSync

@@ -391,6 +391,31 @@ describe(DuplicateService.name, () => {
       expect(mocks.job.queueAll).toHaveBeenCalledWith([{ name: JobName.SidecarWrite, data: { id: asset1.id } }]);
     });
 
+    it('should emit a lock event when the kept asset inherits the locked visibility', async () => {
+      const keeper = AssetFactory.create();
+      const lockedDuplicate = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      mocks.access.duplicate.checkOwnerAccess.mockResolvedValue(new Set(['group-1']));
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([lockedDuplicate.id]));
+      mocks.duplicateRepository.get.mockResolvedValue({
+        duplicateId: 'group-1',
+        assets: [keeper as unknown as MapAsset, lockedDuplicate as unknown as MapAsset],
+      });
+
+      const result = await sut.resolve(authStub.admin, {
+        groups: [{ duplicateId: 'group-1', keepAssetIds: [keeper.id], trashAssetIds: [lockedDuplicate.id] }],
+      });
+
+      expect(result[0].success).toBe(true);
+      expect(mocks.asset.updateAll).toHaveBeenCalledWith(
+        [keeper.id],
+        expect.objectContaining({ visibility: AssetVisibility.Locked }),
+      );
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetLockAll', {
+        assetIds: [keeper.id],
+        userId: authStub.admin.user.id,
+      });
+    });
+
     it('should not merge metadata when multiple assets are kept', async () => {
       const asset1 = AssetFactory.create({ isFavorite: true });
       const asset2 = AssetFactory.create();
