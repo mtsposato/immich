@@ -918,15 +918,40 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Archive, AssetVisibility.Timeline])
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  resetFeatureFacesAcrossOwners(userId: string) {
+    return this.db
+      .with('affected', (db) =>
+        db
+          .selectFrom('person')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .whereRef('asset.ownerId', '!=', 'person.ownerId')
+          .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset.ownerId', '=', userId)])),
+      )
+      .updateTable('person')
+      .from('affected')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'affected.ownerId')
+      .whereRef('person.personGroupId', '=', 'affected.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'affected.thumbnailPath as oldThumbnailPath'])
+      .execute();
   }
 
   @GenerateSql()
