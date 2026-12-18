@@ -8,6 +8,9 @@ Question: which AI configuration fixes PI4 + PI5 best with the fewest tokens?
 - **Hidden tests** ([`hidden-tests/`](hidden-tests/)): written beforehand by a third model (OpenAI Codex) from [`hidden-tests/prompt.md`](hidden-tests/prompt.md), never shown to the agents. H1-H5 = 12 leak checks (other ways the private face/thumbnail can still leak), H6 = 3 checks that normal behaviour is not blocked. Base scores 3/15 (only H6).
 - **Orchestration:** [`setup/orchestrate.sh`](setup/orchestrate.sh), table: [`setup/aggregate.py`](setup/aggregate.py).
 
+## Branches
+The code of every run is on branch `ai-native/configs/<config>-r<n>` (e.g. `ai-native/configs/D-r2`), starting from `ai-native/base`; one commit per coder step. `A-r1` and `B-r1` are the same commits as `ai-native/single-agent-opus-high` and `ai-native/2-agents-opus-high`. Compare: `git diff ai-native/base ai-native/configs/D-r2`.
+
 ## Files
 - [`results.md`](results.md): the big table (mean per configuration, best value in bold) and the per-run table.
 - [`runs/<config>-r<n>/`](runs/): per run the config, time/token summary, review(s), the code diff, git facts and the PI/hidden test output.
