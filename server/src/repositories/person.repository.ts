@@ -797,6 +797,40 @@ export class PersonRepository {
     });
   }
 
+  async clearCrossOwnerFeatureFaces(userId: string) {
+    const crossesOwner = this.crossOwnerFeatureFace(userId);
+
+    return this.db.transaction().execute(async (trx) => {
+      const people = await trx
+        .selectFrom('person')
+        .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+        .where(crossesOwner)
+        .execute();
+
+      await trx.updateTable('person').set({ faceAssetId: null, thumbnailPath: '' }).where(crossesOwner).execute();
+
+      return people;
+    });
+  }
+
+  private crossOwnerFeatureFace(userId: string) {
+    return (eb: ExpressionBuilder<DB, 'person'>) => {
+      const featureFaceOwnedBy = (operator: '=' | '!=') =>
+        eb.exists(
+          eb
+            .selectFrom('asset_face')
+            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+            .whereRef('asset_face.id', '=', 'person.faceAssetId')
+            .where('asset.ownerId', operator, userId),
+        );
+
+      return eb.or([
+        eb.and([eb('person.ownerId', '!=', userId), featureFaceOwnedBy('=')]),
+        eb.and([eb('person.ownerId', '=', userId), featureFaceOwnedBy('!=')]),
+      ]);
+    };
+  }
+
   @GenerateSql({ params: [DummyValue.UUID, 2] })
   async createGroups(personGroups: Insertable<PersonGroupTable>[]) {
     if (personGroups.length === 0) {
@@ -918,14 +952,18 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked])
       .executeTakeFirst();
   }
 
