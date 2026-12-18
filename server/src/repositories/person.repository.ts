@@ -103,6 +103,19 @@ export type WithPersonOptions = {
   viewingUserId: string;
 };
 
+const ownFeaturePhotoAssets = (
+  eb: ExpressionBuilder<DB, 'asset_face'>,
+  assetIdRef: 'asset_face.assetId',
+  ownerId: string,
+) =>
+  eb
+    .selectFrom('asset')
+    .select('asset.id')
+    .whereRef('asset.id', '=', assetIdRef)
+    .where('asset.ownerId', '=', ownerId)
+    .where('asset.deletedAt', 'is', null)
+    .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked]);
+
 const withSharing = (userId: string) => (eb: ExpressionBuilder<DB, 'person'>) => [
   jsonArrayFrom(
     eb
@@ -794,6 +807,39 @@ export class PersonRepository {
           ),
         )
         .execute();
+
+      await trx
+        .updateTable('person')
+        .set(({ selectFrom }) => ({
+          thumbnailPath: '',
+          faceAssetId: selectFrom('asset_face')
+            .select('asset_face.id')
+            .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+            .where('asset_face.deletedAt', 'is', null)
+            .where('asset_face.isVisible', 'is', true)
+            .where(({ exists, selectFrom }) =>
+              exists(
+                selectFrom('asset')
+                  .select('asset.id')
+                  .whereRef('asset.id', '=', 'asset_face.assetId')
+                  .whereRef('asset.ownerId', '=', 'person.ownerId')
+                  .where('asset.deletedAt', 'is', null)
+                  .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked]),
+              ),
+            )
+            .limit(1),
+        }))
+        .where('person.personGroupId', '=', anyUuid([...oldIds, ...newIds]))
+        .where(({ exists, selectFrom }) =>
+          exists(
+            selectFrom('asset_face')
+              .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+              .select('asset_face.id')
+              .whereRef('asset_face.id', '=', 'person.faceAssetId')
+              .whereRef('asset.ownerId', '!=', 'person.ownerId'),
+          ),
+        )
+        .execute();
     });
   }
 
@@ -918,14 +964,15 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: { ownerId: string; personGroupId: string }) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where((eb) => eb.exists(ownFeaturePhotoAssets(eb, 'asset_face.assetId', ownerId)))
       .executeTakeFirst();
   }
 
