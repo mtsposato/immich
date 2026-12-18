@@ -609,6 +609,7 @@ where
     where
       "user"."id" = $3
   )
+  and "asset"."visibility" != $4
 order by
   "asset_face"."updateId" asc
 

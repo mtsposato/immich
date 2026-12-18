@@ -195,6 +195,17 @@ describe(AssetService.name, () => {
       );
     });
 
+    it('should queue a person cleanup when the asset is locked', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
+      mocks.asset.getById.mockResolvedValue(getForAsset(asset));
+      mocks.asset.update.mockResolvedValue(getForAsset(asset));
+
+      await sut.update(authStub.admin, asset.id, { visibility: AssetVisibility.Locked });
+
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.PersonCleanup });
+    });
+
     it('should update the exif description', async () => {
       const asset = AssetFactory.create();
       mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
@@ -398,6 +409,27 @@ describe(AssetService.name, () => {
       expect(mocks.asset.updateAll).toHaveBeenCalledWith(['asset-1', 'asset-2'], {
         visibility: AssetVisibility.Archive,
       });
+    });
+
+    it('should remove locked assets from albums and queue a person cleanup', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+      mocks.asset.getByIds.mockResolvedValue([]);
+
+      await sut.updateAll(auth, { ids: ['asset-1'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.album.removeAssetsFromAll).toHaveBeenCalledWith(['asset-1']);
+      expect(mocks.job.queue).toHaveBeenCalledWith({ name: JobName.PersonCleanup });
+    });
+
+    it('should not queue a person cleanup when assets are archived', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+      mocks.asset.getByIds.mockResolvedValue([]);
+
+      await sut.updateAll(auth, { ids: ['asset-1'], visibility: AssetVisibility.Archive });
+
+      expect(mocks.job.queue).not.toHaveBeenCalled();
     });
 
     it('should emit a websocket event if a sidecar write is not necessary', async () => {
