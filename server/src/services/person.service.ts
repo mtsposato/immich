@@ -167,7 +167,7 @@ export class PersonService extends BaseService {
 
     const jobs: JobItem[] = [];
     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
+      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
 
       if (!assetFace) {
         continue;
@@ -394,7 +394,7 @@ export class PersonService extends BaseService {
       return JobStatus.Failed;
     }
 
-    if (asset.visibility === AssetVisibility.Hidden) {
+    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
       return JobStatus.Skipped;
     }
 

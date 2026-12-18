@@ -62,7 +62,7 @@ export class ClusterGroupService extends BaseService {
 
     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
 
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
+    await this.reassignCluster(auth.user.id, request.clusterGroupId);
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
     await this.clusterGroupRepository.deleteRequest(request.id);
   }
@@ -93,7 +93,12 @@ export class ClusterGroupService extends BaseService {
     }
 
     const clusterGroup = await this.clusterGroupRepository.create();
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
+    await this.reassignCluster(auth.user.id, clusterGroup.id);
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
+  }
+
+  private async reassignCluster(userId: string, newClusterId: string) {
+    const staleThumbnailPaths = await this.personRepository.reassignCluster({ userId, newClusterId });
+    await Promise.all(staleThumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
   }
 }
