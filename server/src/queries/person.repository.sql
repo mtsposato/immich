@@ -1375,8 +1375,77 @@ from
   "asset_face"
 where
   "asset_face"."personGroupId" = $1
+  and "asset_face"."ownerId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" = 'timeline'
+  and "asset_face"."assetDeletedAt" is null
+
+-- PersonRepository.resetFeatureFacesAcrossClusterGroup
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "previous"."ownerId",
+      "previous"."personGroupId",
+      "previous"."thumbnailPath"
+    from
+      "person" as "previous"
+      inner join "asset_face" on "asset_face"."id" = "previous"."faceAssetId"
+    where
+      (
+        (
+          "previous"."ownerId" = $3
+          and "asset_face"."ownerId" in (
+            select
+              "member"."id"
+            from
+              "user" as "member"
+            where
+              "member"."clusterGroupId" = (
+                select
+                  "user"."clusterGroupId"
+                from
+                  "user"
+                where
+                  "user"."id" = $4
+              )
+              and "member"."clusterGroupId" != $5
+              and "member"."id" != $6
+          )
+        )
+        or (
+          "asset_face"."ownerId" = $7
+          and "previous"."ownerId" in (
+            select
+              "member"."id"
+            from
+              "user" as "member"
+            where
+              "member"."clusterGroupId" = (
+                select
+                  "user"."clusterGroupId"
+                from
+                  "user"
+                where
+                  "user"."id" = $8
+              )
+              and "member"."clusterGroupId" != $9
+              and "member"."id" != $10
+          )
+        )
+      )
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
 
 -- PersonRepository.getLatestFaceDate
 select

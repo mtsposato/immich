@@ -62,8 +62,7 @@ export class ClusterGroupService extends BaseService {
 
     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
 
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
-    await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
+    await this.moveToClusterGroup(auth.user.id, request.clusterGroupId);
     await this.clusterGroupRepository.deleteRequest(request.id);
   }
 
@@ -93,7 +92,19 @@ export class ClusterGroupService extends BaseService {
     }
 
     const clusterGroup = await this.clusterGroupRepository.create();
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
-    await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
+    await this.moveToClusterGroup(auth.user.id, clusterGroup.id);
+  }
+
+  private async moveToClusterGroup(userId: string, clusterGroupId: string) {
+    await this.personRepository.reassignCluster({ userId, newClusterId: clusterGroupId });
+    const people = await this.personRepository.resetFeatureFacesAcrossClusterGroup({
+      userId,
+      newClusterId: clusterGroupId,
+    });
+    await this.userRepository.update(userId, { clusterGroupId });
+
+    if (people.length > 0) {
+      await this.eventRepository.emit('PersonFeatureFaceReset', { people });
+    }
   }
 }

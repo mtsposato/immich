@@ -918,15 +918,51 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
+  resetFeatureFacesAcrossClusterGroup({ userId, newClusterId }: ReassignCluster) {
+    const otherMembers = this.db
+      .selectFrom('user as member')
+      .select('member.id')
+      .where('member.clusterGroupId', '=', (eb) =>
+        eb.selectFrom('user').select('user.clusterGroupId').where('user.id', '=', userId),
+      )
+      .where('member.clusterGroupId', '!=', newClusterId)
+      .where('member.id', '!=', userId);
+
+    return this.db
+      .updateTable('person')
+      .from((eb) =>
+        eb
+          .selectFrom('person as previous')
+          .innerJoin('asset_face', 'asset_face.id', 'previous.faceAssetId')
+          .select(['previous.ownerId', 'previous.personGroupId', 'previous.thumbnailPath'])
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('previous.ownerId', '=', userId), eb('asset_face.ownerId', 'in', otherMembers)]),
+              eb.and([eb('asset_face.ownerId', '=', userId), eb('previous.ownerId', 'in', otherMembers)]),
+            ]),
+          )
+          .as('previous'),
+      )
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'previous.ownerId')
+      .whereRef('person.personGroupId', '=', 'previous.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'previous.thumbnailPath'])
+      .execute();
   }
 
   @GenerateSql()

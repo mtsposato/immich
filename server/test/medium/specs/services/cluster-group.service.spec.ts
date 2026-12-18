@@ -260,6 +260,74 @@ describe(ClusterGroupService.name, () => {
       );
       await expect(getClusterGroupId(ctx, user.id)).resolves.toBe(clusterGroupId);
     });
+
+    it('should reset feature faces that cross the cluster group boundary', async () => {
+      const { sut, ctx } = setup();
+      const { user: stayer } = await ctx.newUser();
+      const { user: leaver } = await ctx.newUser({ clusterGroupId: stayer.clusterGroupId });
+      const { person: stayerPerson } = await ctx.newPerson({ ownerId: stayer.id, thumbnailPath: '/stayer.jpeg' });
+      const { person: leaverPerson } = await ctx.newPerson({
+        ownerId: leaver.id,
+        personGroupId: stayerPerson.personGroupId,
+        thumbnailPath: '/leaver.jpeg',
+      });
+      const { asset: stayerAsset } = await ctx.newAsset({ ownerId: stayer.id });
+      const { asset: leaverAsset } = await ctx.newAsset({ ownerId: leaver.id });
+      const { assetFace: stayerFace } = await ctx.newAssetFace({
+        assetId: stayerAsset.id,
+        personGroupId: stayerPerson.personGroupId,
+      });
+      const { assetFace: leaverFace } = await ctx.newAssetFace({
+        assetId: leaverAsset.id,
+        personGroupId: stayerPerson.personGroupId,
+      });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: leaverFace.id })
+        .where('ownerId', '=', stayer.id)
+        .execute();
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: stayerFace.id })
+        .where('ownerId', '=', leaver.id)
+        .execute();
+
+      await sut.leave(factory.auth({ user: leaver }), stayer.clusterGroupId);
+
+      const [stayerPersonAfter] = await getPeople(ctx, stayer.id);
+      const [leaverPersonAfter] = await getPeople(ctx, leaver.id);
+      expect(stayerPersonAfter).toEqual(expect.objectContaining({ faceAssetId: null, thumbnailPath: '' }));
+      expect(leaverPersonAfter).toEqual(expect.objectContaining({ faceAssetId: null, thumbnailPath: '' }));
+      expect(leaverPersonAfter.personGroupId).not.toBe(leaverPerson.personGroupId);
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFaceReset', {
+        people: expect.arrayContaining([
+          { ownerId: stayer.id, personGroupId: stayerPerson.personGroupId, thumbnailPath: '/stayer.jpeg' },
+          { ownerId: leaver.id, personGroupId: leaverPersonAfter.personGroupId, thumbnailPath: '/leaver.jpeg' },
+        ]),
+      });
+    });
+
+    it('should keep feature faces from the own photos of each member', async () => {
+      const { sut, ctx } = setup();
+      const { user: stayer } = await ctx.newUser();
+      const { user: leaver } = await ctx.newUser({ clusterGroupId: stayer.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: stayer.id, thumbnailPath: '/stayer.jpeg' });
+      const { asset } = await ctx.newAsset({ ownerId: stayer.id });
+      const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: assetFace.id })
+        .where('ownerId', '=', stayer.id)
+        .execute();
+
+      await sut.leave(factory.auth({ user: leaver }), stayer.clusterGroupId);
+
+      const [personAfter] = await getPeople(ctx, stayer.id);
+      expect(personAfter).toEqual(
+        expect.objectContaining({ faceAssetId: assetFace.id, thumbnailPath: '/stayer.jpeg' }),
+      );
+      expect(ctx.getMock(EventRepository).emit).not.toHaveBeenCalledWith('PersonFeatureFaceReset', expect.anything());
+    });
   });
 
   describe('joining a cluster group', () => {
