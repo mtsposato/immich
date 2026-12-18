@@ -705,8 +705,8 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<string[]> {
+    return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -760,7 +760,7 @@ export class PersonRepository {
         .execute();
 
       if (mapping.length === 0) {
-        return;
+        return [];
       }
 
       const oldIds = mapping.map(({ oldId }) => oldId);
@@ -794,6 +794,31 @@ export class PersonRepository {
           ),
         )
         .execute();
+
+      const featuresOfLeaver = ({ exists, selectFrom }: ExpressionBuilder<DB, 'person'>) =>
+        exists(
+          selectFrom('asset_face')
+            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+            .select('asset_face.id')
+            .whereRef('asset_face.id', '=', 'person.faceAssetId')
+            .where('asset.ownerId', '=', userId),
+        );
+
+      const exposed = await trx
+        .selectFrom('person')
+        .select('person.thumbnailPath')
+        .where('person.ownerId', '!=', userId)
+        .where(featuresOfLeaver)
+        .execute();
+
+      await trx
+        .updateTable('person')
+        .set({ faceAssetId: null, thumbnailPath: '' })
+        .where('person.ownerId', '!=', userId)
+        .where(featuresOfLeaver)
+        .execute();
+
+      return exposed.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
     });
   }
 
@@ -918,12 +943,16 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
       .executeTakeFirst();
