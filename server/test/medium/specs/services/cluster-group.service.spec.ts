@@ -483,6 +483,20 @@ describe(ClusterGroupService.name, () => {
       });
     });
 
+    it("should reset the leaving user's own feature photo that shows a face of a remaining member", async () => {
+      const context = setup();
+      const { sut, ctx } = context;
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser();
+      const clusterGroupId = await joinClusterGroup(context, ann, bob);
+
+      const { person: bobCarla } = await newPersonWithFeatureFace(ctx, { ownerId: bob.id, faceOwnerId: ann.id });
+
+      await sut.leave(factory.auth({ user: bob }), clusterGroupId);
+
+      await expect(getFeature(ctx, bobCarla)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+    });
+
     it('should not touch people outside the cluster group that is left', async () => {
       const context = setup();
       const { sut, ctx } = context;

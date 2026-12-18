@@ -8,9 +8,11 @@ import {
 } from 'src/dtos/cluster-group.dto.js';
 import { UserResponseDto, mapUser } from 'src/dtos/user.dto.js';
 import { JobName, Permission } from 'src/enum.js';
-import { LeavingClusterGroupMember } from 'src/repositories/person.repository.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import { findOrFail } from 'src/utils/misc.js';
+
+type ResetFeatureFace = ArgOf<'PersonFeatureFaceReset'>['people'][number];
 
 @Injectable()
 export class ClusterGroupService extends BaseService {
@@ -64,10 +66,11 @@ export class ClusterGroupService extends BaseService {
     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
     const user = await findOrFail(() => this.userRepository.get(auth.user.id, {}), 'User');
 
+    const people = await this.personRepository.resetInvalidFeatureFaces({ clusterGroupId: user.clusterGroupId });
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
     await this.clusterGroupRepository.deleteRequest(request.id);
-    await this.resetFeatureFacesOfLeavingMember({ userId: auth.user.id, clusterGroupId: user.clusterGroupId });
+    await this.replaceFeaturePhotos(people);
   }
 
   async deleteRequest(auth: AuthDto, id: string): Promise<void> {
@@ -95,14 +98,14 @@ export class ClusterGroupService extends BaseService {
       throw new BadRequestException('Cannot leave a cluster group without any other members');
     }
 
+    const people = await this.personRepository.resetInvalidFeatureFaces({ clusterGroupId });
     const clusterGroup = await this.clusterGroupRepository.create();
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
-    await this.resetFeatureFacesOfLeavingMember({ userId: auth.user.id, clusterGroupId });
+    await this.replaceFeaturePhotos(people);
   }
 
-  private async resetFeatureFacesOfLeavingMember(member: LeavingClusterGroupMember) {
-    const people = await this.personRepository.resetFeatureFacesOfLeavingMember(member);
+  private async replaceFeaturePhotos(people: ResetFeatureFace[]) {
     if (people.length > 0) {
       await this.eventRepository.emit('PersonFeatureFaceReset', { people });
     }

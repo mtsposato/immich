@@ -46,6 +46,24 @@ const newNamedPerson = async (ctx: MediumTestContext, ownerId: string, name: str
   return person;
 };
 
+const newPersonShowing = async (
+  ctx: MediumTestContext,
+  ownerId: string,
+  asset: { ownerId: string; visibility?: AssetVisibility; deletedAt?: Date },
+) => {
+  const { person } = await ctx.newPerson({ ownerId, thumbnailPath: `/thumbs/${ownerId}/${asset.ownerId}.jpeg` });
+  const { asset: created } = await ctx.newAsset(asset);
+  const { assetFace } = await ctx.newAssetFace({ assetId: created.id, personGroupId: person.personGroupId });
+  await ctx.get(PersonRepository).update({ ownerId, personGroupId: person.personGroupId, faceAssetId: assetFace.id });
+  return { person, assetId: created.id, faceId: assetFace.id };
+};
+
+const featureOf = (sut: PersonRepository, { ownerId, personGroupId }: { ownerId: string; personGroupId: string }) =>
+  sut.getByGroupId({ ownerId, personGroupId }).then((person) => ({
+    faceAssetId: person?.faceAssetId,
+    thumbnailPath: person?.thumbnailPath,
+  }));
+
 const otherPeopleOf = async (
   sut: PersonRepository,
   ctx: MediumTestContext,
@@ -440,8 +458,134 @@ describe(PersonRepository.name, () => {
       await ctx.newAssetFace({ assetId: asset.id, deletedAt: new Date(), personGroupId: person.personGroupId });
 
       await expect(
-        sut.getForFeatureFaceUpdate({ personGroupId: person.personGroupId, assetId: asset.id }),
+        sut.getForFeatureFaceUpdate({ ownerId: user.id, personGroupId: person.personGroupId, assetId: asset.id }),
       ).resolves.toEqual(undefined);
+    });
+
+    it("should only accept a face on the person owner's own visible asset", async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { user: other } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+      const { personGroupId } = person;
+      const newFaceOn = async (asset: { ownerId: string; visibility?: AssetVisibility; deletedAt?: Date }) => {
+        const { asset: created } = await ctx.newAsset(asset);
+        const { assetFace } = await ctx.newAssetFace({ assetId: created.id, personGroupId });
+        return { assetId: created.id, faceId: assetFace.id };
+      };
+
+      const own = await newFaceOn({ ownerId: user.id });
+      const archived = await newFaceOn({ ownerId: user.id, visibility: AssetVisibility.Archive });
+      const othersPhoto = await newFaceOn({ ownerId: other.id });
+      const locked = await newFaceOn({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      const trashed = await newFaceOn({ ownerId: user.id, deletedAt: new Date() });
+      const lookUp = ({ assetId }: { assetId: string }) =>
+        sut.getForFeatureFaceUpdate({ ownerId: user.id, personGroupId, assetId });
+
+      await expect(lookUp(own)).resolves.toEqual({ id: own.faceId });
+      await expect(lookUp(archived)).resolves.toEqual({ id: archived.faceId });
+      await expect(lookUp(othersPhoto)).resolves.toBeUndefined();
+      await expect(lookUp(locked)).resolves.toBeUndefined();
+      await expect(lookUp(trashed)).resolves.toBeUndefined();
+    });
+  });
+
+  describe('resetInvalidFeatureFaces', () => {
+    it('should reset feature photos on another owner, a locked or a trashed asset and keep valid ones', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { user: other } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+
+      const valid = await newPersonShowing(ctx, user.id, { ownerId: user.id });
+      const othersPhoto = await newPersonShowing(ctx, user.id, { ownerId: other.id });
+      const locked = await newPersonShowing(ctx, other.id, { ownerId: other.id, visibility: AssetVisibility.Locked });
+      const trashed = await newPersonShowing(ctx, other.id, { ownerId: other.id, deletedAt: new Date() });
+
+      const reset = await sut.resetInvalidFeatureFaces();
+
+      expect(reset).toHaveLength(3);
+      expect(reset).toEqual(
+        expect.arrayContaining([
+          {
+            ownerId: user.id,
+            personGroupId: othersPhoto.person.personGroupId,
+            thumbnailPath: `/thumbs/${user.id}/${other.id}.jpeg`,
+          },
+          expect.objectContaining({ personGroupId: locked.person.personGroupId, ownerId: other.id }),
+          expect.objectContaining({ personGroupId: trashed.person.personGroupId, ownerId: other.id }),
+        ]),
+      );
+      await expect(featureOf(sut, valid.person)).resolves.toEqual({
+        faceAssetId: valid.faceId,
+        thumbnailPath: `/thumbs/${user.id}/${user.id}.jpeg`,
+      });
+      for (const { person } of [othersPhoto, locked, trashed]) {
+        await expect(featureOf(sut, person)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+      }
+    });
+
+    it('should only reset the given assets or cluster group', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { user: outsider } = await ctx.newUser();
+      const { user: insider } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+
+      const first = await newPersonShowing(ctx, user.id, { ownerId: insider.id });
+      const second = await newPersonShowing(ctx, user.id, { ownerId: insider.id });
+      const outside = await newPersonShowing(ctx, outsider.id, { ownerId: insider.id });
+
+      await expect(sut.resetInvalidFeatureFaces({ assetIds: [first.assetId] })).resolves.toEqual([
+        expect.objectContaining({ personGroupId: first.person.personGroupId }),
+      ]);
+      await expect(sut.resetInvalidFeatureFaces({ clusterGroupId: user.clusterGroupId })).resolves.toEqual([
+        expect.objectContaining({ personGroupId: second.person.personGroupId }),
+      ]);
+      await expect(featureOf(sut, outside.person)).resolves.toEqual(
+        expect.objectContaining({ faceAssetId: outside.faceId }),
+      );
+    });
+  });
+
+  describe('removeFacesOfLockedAssets', () => {
+    it('should delete the faces of locked assets and mark them for detection again', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { asset: locked } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      const { asset: visible } = await ctx.newAsset({ ownerId: user.id });
+      for (const asset of [locked, visible]) {
+        await ctx.newAssetFace({ assetId: asset.id });
+        await ctx.newJobStatus({ assetId: asset.id });
+      }
+
+      await sut.removeFacesOfLockedAssets();
+
+      await expect(sut.getFaces(locked.id, { viewingUserId: user.id })).resolves.toEqual([]);
+      await expect(sut.getFaces(visible.id, { viewingUserId: user.id })).resolves.toHaveLength(1);
+      const statuses = await ctx.database
+        .selectFrom('asset_job_status')
+        .select(['assetId', 'facesRecognizedAt'])
+        .where('assetId', 'in', [locked.id, visible.id])
+        .execute();
+      expect(statuses).toEqual(
+        expect.arrayContaining([
+          { assetId: locked.id, facesRecognizedAt: null },
+          { assetId: visible.id, facesRecognizedAt: expect.any(Date) },
+        ]),
+      );
+    });
+
+    it('should only touch the given assets', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { asset: first } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      const { asset: second } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      await ctx.newAssetFace({ assetId: first.id });
+      await ctx.newAssetFace({ assetId: second.id });
+
+      await sut.removeFacesOfLockedAssets([first.id]);
+
+      await expect(sut.getFaces(first.id, { viewingUserId: user.id })).resolves.toEqual([]);
+      await expect(sut.getFaces(second.id, { viewingUserId: user.id })).resolves.toHaveLength(1);
     });
   });
 

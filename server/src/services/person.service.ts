@@ -183,11 +183,36 @@ export class PersonService extends BaseService {
 
   @OnEvent({ name: 'PersonFeatureFaceReset' })
   async onPersonFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceReset'>) {
-    await Promise.all(
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetLockAll({ assetIds }: ArgOf<'AssetLockAll'>) {
+    await this.removeFaceDataOfLockedAssets(assetIds);
+  }
+
+  private async removeFaceDataOfLockedAssets(assetIds?: string[]) {
+    const people = await this.personRepository.resetInvalidFeatureFaces({ assetIds });
+    await this.personRepository.removeFacesOfLockedAssets(assetIds);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  private async replaceFeaturePhotos(people: Array<PersonId & { thumbnailPath: string }>) {
+    if (people.length === 0) {
+      return;
+    }
+
+    const results = await Promise.allSettled(
       people
         .filter(({ thumbnailPath }) => thumbnailPath)
         .map(({ thumbnailPath }) => this.storageRepository.unlink(thumbnailPath)),
     );
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.error(`Unable to delete a reset person thumbnail: ${result.reason}`);
+      }
+    }
+
     await this.createNewFeaturePhoto(people);
   }
 
@@ -274,7 +299,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -355,6 +384,8 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    await this.removeFaceDataOfLockedAssets();
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 

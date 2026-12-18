@@ -834,6 +834,9 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = "person"."ownerId"
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" in ($3, $4)
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1163,7 +1166,7 @@ from
   "mapping"
 commit
 
--- PersonRepository.resetFeatureFacesOfLeavingMember
+-- PersonRepository.resetInvalidFeatureFaces
 with
   "affected" as (
     select
@@ -1172,13 +1175,47 @@ with
       "person"."thumbnailPath"
     from
       "person"
-      inner join "user" on "user"."id" = "person"."ownerId"
       inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
       inner join "asset" on "asset"."id" = "asset_face"."assetId"
     where
-      "user"."clusterGroupId" = $1
-      and "person"."ownerId" != $2
-      and "asset"."ownerId" = $3
+      not (
+        "asset"."ownerId" = "person"."ownerId"
+        and "asset"."deletedAt" is null
+        and "asset"."visibility" in ($1, $2)
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $3,
+  "thumbnailPath" = $4
+from
+  "affected"
+where
+  "person"."ownerId" = "affected"."ownerId"
+  and "person"."personGroupId" = "affected"."personGroupId"
+returning
+  "affected"."ownerId",
+  "affected"."personGroupId",
+  "affected"."thumbnailPath"
+
+-- PersonRepository.resetInvalidFeatureFaces (assets)
+with
+  "affected" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      not (
+        "asset"."ownerId" = "person"."ownerId"
+        and "asset"."deletedAt" is null
+        and "asset"."visibility" in ($1, $2)
+      )
+      and "asset"."id" = any ($3::uuid[])
   )
 update "person"
 set
@@ -1193,6 +1230,96 @@ returning
   "affected"."ownerId",
   "affected"."personGroupId",
   "affected"."thumbnailPath"
+
+-- PersonRepository.resetInvalidFeatureFaces (cluster group)
+with
+  "affected" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+      inner join "user" on "user"."id" = "person"."ownerId"
+    where
+      not (
+        "asset"."ownerId" = "person"."ownerId"
+        and "asset"."deletedAt" is null
+        and "asset"."visibility" in ($1, $2)
+      )
+      and "user"."clusterGroupId" = $3
+  )
+update "person"
+set
+  "faceAssetId" = $4,
+  "thumbnailPath" = $5
+from
+  "affected"
+where
+  "person"."ownerId" = "affected"."ownerId"
+  and "person"."personGroupId" = "affected"."personGroupId"
+returning
+  "affected"."ownerId",
+  "affected"."personGroupId",
+  "affected"."thumbnailPath"
+
+-- PersonRepository.removeFacesOfLockedAssets
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $1
+  )
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $2
+  )
+  and "asset_job_status"."facesRecognizedAt" is not null
+commit
+
+-- PersonRepository.removeFacesOfLockedAssets (assets)
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $1
+      and "asset"."id" = any ($2::uuid[])
+  )
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = $2
+      and "asset"."id" = any ($3::uuid[])
+  )
+  and "asset_job_status"."facesRecognizedAt" is not null
+commit
 
 -- PersonRepository.createGroups
 insert into
@@ -1448,6 +1575,9 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = $4
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" in ($5, $6)
 
 -- PersonRepository.getForMergePerson
 select

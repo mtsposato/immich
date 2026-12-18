@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { DateTime } from 'luxon';
 import { AssetEditAction, MirrorAxis } from 'src/dtos/editing.dto.js';
 import { AssetFaceCreateDto, PersonSearchDto, PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, JobName } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, JobName } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
@@ -1529,6 +1529,41 @@ describe(PersonService.name, () => {
       await expect(sut.getUsersForPeople(auth, {})).resolves.toEqual([]);
       await expect(sut.getUsersForPeople(otherAuth, {})).resolves.toEqual([
         expect.objectContaining({ personId: person.personGroupId, sharedWithId: sharedWith.id }),
+      ]);
+    });
+  });
+
+  describe('onAssetLockAll', () => {
+    it("should remove the locked asset's faces and replace the feature photo with one of the owner's visible faces", async () => {
+      const { ctx, sut } = setup();
+      ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+      ctx.getMock(StorageRepository).unlink.mockResolvedValue();
+      const { user } = await ctx.newUser();
+      const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbs/carla.jpeg' });
+      const { personGroupId } = person;
+      const { asset: toLock } = await ctx.newAsset({ ownerId: user.id });
+      const { assetFace: lockedFace } = await ctx.newAssetFace({ assetId: toLock.id, personGroupId });
+      const { asset: visible } = await ctx.newAsset({ ownerId: user.id });
+      const { assetFace: visibleFace } = await ctx.newAssetFace({ assetId: visible.id, personGroupId });
+      await ctx.get(PersonRepository).update({ ownerId: user.id, personGroupId, faceAssetId: lockedFace.id });
+      await ctx.get(AssetRepository).updateAll([toLock.id], { visibility: AssetVisibility.Locked });
+
+      await sut.onAssetLockAll({ assetIds: [toLock.id], userId: user.id });
+
+      const faces = await ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', toLock.id).execute();
+      expect(faces).toEqual([]);
+      const audit = await ctx.database
+        .selectFrom('asset_face_audit')
+        .select('assetFaceId')
+        .where('assetId', '=', toLock.id)
+        .execute();
+      expect(audit).toEqual([{ assetFaceId: lockedFace.id }]);
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/carla.jpeg');
+      await expect(ctx.get(PersonRepository).getByGroupId({ ownerId: user.id, personGroupId })).resolves.toEqual(
+        expect.objectContaining({ faceAssetId: visibleFace.id }),
+      );
+      expect(ctx.getMock(JobRepository).queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId: user.id, personGroupId } },
       ]);
     });
   });
