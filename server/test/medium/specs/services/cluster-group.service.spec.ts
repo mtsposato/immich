@@ -495,6 +495,51 @@ describe(ClusterGroupService.name, () => {
       expect(resetCalls[0][1]).toEqual({ people: expect.any(Array) });
       expect((resetCalls[0][1] as { people: unknown[] }).people).toHaveLength(2);
     });
+
+    it("should reset feature photos that show the other user's faces when joining another group", async () => {
+      const { sut, ctx } = setup(await getKyselyDB());
+      const { user: user1 } = await ctx.newUser();
+      const { user: user2 } = await ctx.newUser();
+      const { user: user3 } = await ctx.newUser();
+      const clusterGroupId = await getClusterGroupId(ctx, user1.id);
+      const otherClusterGroupId = await getClusterGroupId(ctx, user3.id);
+
+      const { value: request } = await sut.createRequest(factory.auth({ user: user1 }), clusterGroupId, {
+        userId: user2.id,
+      });
+      await sut.acceptRequest(factory.auth({ user: user2 }), request.id);
+
+      const { person: shared1 } = await ctx.newPerson({ ownerId: user1.id });
+      await ctx.newPerson({ ownerId: user2.id, personGroupId: shared1.personGroupId });
+      const { asset: asset2 } = await ctx.newAsset({ ownerId: user2.id });
+      const { assetFace: sharedFace2 } = await ctx.newAssetFace({
+        assetId: asset2.id,
+        personGroupId: shared1.personGroupId,
+      });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: sharedFace2.id, thumbnailPath: '/thumbs/user1-shared.jpg' })
+        .where('ownerId', '=', user1.id)
+        .where('personGroupId', '=', shared1.personGroupId)
+        .execute();
+
+      const { value: otherRequest } = await sut.createRequest(factory.auth({ user: user3 }), otherClusterGroupId, {
+        userId: user2.id,
+      });
+      await sut.acceptRequest(factory.auth({ user: user2 }), otherRequest.id);
+
+      const [remaining] = await getPeople(ctx, user1.id);
+      expect(remaining).toMatchObject({ faceAssetId: null, thumbnailPath: '' });
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeaturePhotoReset', {
+        people: [
+          {
+            ownerId: user1.id,
+            personGroupId: shared1.personGroupId,
+            previousThumbnailPath: '/thumbs/user1-shared.jpg',
+          },
+        ],
+      });
+    });
   });
 
   describe('deleteRequest', () => {

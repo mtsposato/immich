@@ -226,6 +226,8 @@ export interface IPersonJob {
   personGroupId: string;
 }
 
+export type StaleFeaturePhoto = IPersonJob & { previousThumbnailPath: string };
+
 export interface IEntityJob extends IBaseJob {
   id: string;
   source?: JobSource;

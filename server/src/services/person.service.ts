@@ -41,14 +41,15 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId, StaleFeaturePhoto } from 'src/repositories/person.repository.js';
+import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
 import { PersonUserTable } from 'src/schema/tables/person-user.table.js';
 import { BaseService } from 'src/services/base.service.js';
-import type { JobItem, JobOf } from 'src/types.js';
+import type { JobItem, JobOf, StaleFeaturePhoto } from 'src/types.js';
 import { getDimensions, getMyPartnerIds } from 'src/utils/asset.util.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { isHttpException } from 'src/utils/logger.js';
@@ -161,7 +162,48 @@ export class PersonService extends BaseService {
   }
 
   @OnEvent({ name: 'PersonFeaturePhotoReset' })
-  async onPersonFeaturePhotoReset({ people }: { people: StaleFeaturePhoto[] }) {
+  async onPersonFeaturePhotoReset({ people }: ArgOf<'PersonFeaturePhotoReset'>) {
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetVisibilityUpdateAll' })
+  async onAssetVisibilityUpdateAll({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdateAll'>) {
+    const stale = await this.personRepository.resetIneligibleFeaturePhotos({ assetIds });
+
+    if (visibility === AssetVisibility.Locked) {
+      await this.personRepository.deleteLockedFaceData(assetIds);
+    } else {
+      await this.queueMissingFaceDetection(assetIds);
+    }
+
+    await this.replaceFeaturePhotos(stale);
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetTrashAll({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    await this.replaceFeaturePhotos(await this.personRepository.resetIneligibleFeaturePhotos({ assetIds }));
+  }
+
+  @OnEvent({ name: 'AssetDeleteAll' })
+  async onAssetDeleteAll({ assetIds }: ArgOf<'AssetDeleteAll'>) {
+    await this.replaceFeaturePhotos(await this.personRepository.resetIneligibleFeaturePhotos({ assetIds }));
+  }
+
+  private async queueMissingFaceDetection(assetIds: string[]) {
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    const assets = await this.assetJobRepository.getMissingFaceDetection(assetIds);
+    await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  private async replaceFeaturePhotos(people: StaleFeaturePhoto[]) {
+    if (people.length === 0) {
+      return;
+    }
+
     await Promise.all(
       people
         .filter(({ previousThumbnailPath }) => previousThumbnailPath)
@@ -273,7 +315,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -354,6 +400,9 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    const stale = await this.personRepository.resetIneligibleFeaturePhotos();
+    await this.personRepository.deleteLockedFaceData();
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
@@ -361,6 +410,8 @@ export class PersonService extends BaseService {
     const clusterGroups = await this.personRepository.deleteOrphanedClusterGroups();
 
     this.logger.debug(`Deleted ${personGroups} empty person groups and ${clusterGroups} orphaned cluster groups`);
+
+    await this.replaceFeaturePhotos(stale);
 
     return JobStatus.Success;
   }
@@ -453,7 +504,6 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
-
       //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
       this.logger.log(`ML workflow ended for asset ${id}`);
     }
@@ -589,6 +639,11 @@ export class PersonService extends BaseService {
 
       if (face.sourceType !== SourceType.MachineLearning) {
         this.logger.warn(`Skipping face ${id} due to source ${face.sourceType}`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} in a locked asset`);
         return JobStatus.Skipped;
       }
 
