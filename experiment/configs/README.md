@@ -1,11 +1,12 @@
-# Configuration comparison: 12 set-ups x 2 repetitions (18 Dec 2026)
+# Configuration comparison: 13 set-ups x 2 repetitions (18 Dec 2026)
 
 Question: which AI configuration fixes PI4 + PI5 best with the fewest tokens?
 
 - **Same start for every run:** a fresh clone of `ai-native/base` (no git remote), the same task prompt ([`../setup/prompt.md`](../setup/prompt.md)), fresh headless Claude Code sessions (no memory, CLAUDE.md, hooks, MCP or subagents).
 - **Configurations:** [`setup/matrix.txt`](setup/matrix.txt). Modes in [`setup/run2.sh`](setup/run2.sh): `single`, `selfreview` (single + [`selfreview-addition.md`](setup/selfreview-addition.md)), `two` (coder → fresh reviewer → same coder), `two-linddun` (reviewer with [`reviewer-prompt-linddun.md`](setup/reviewer-prompt-linddun.md)), `loop` (review rounds until the reviewer says no changes are needed, max 3; [`verdict-addition.md`](setup/verdict-addition.md)).
 - **Evaluation** ([`setup/evaluate.sh`](setup/evaluate.sh)), run by us after each run: the 10 visible PI4/PI5 tests, the full unit suite, the full medium suite (regressions vs base), and a **hidden test set**.
-- **Hidden tests** ([`hidden-tests/`](hidden-tests/)): written beforehand by a third model (OpenAI Codex) from [`hidden-tests/prompt.md`](hidden-tests/prompt.md), never shown to the agents. H1-H5 = 12 leak checks (other ways the private face/thumbnail can still leak), H6 = 3 checks that normal behaviour is not blocked. Base scores 3/15 (only H6).
+- **Config M** (Opus medium coder + Opus high reviewer) was added after the first 12, as the candidate for best result with fewest tokens.
+- **Hidden tests** ([`hidden-tests/`](hidden-tests/)): written beforehand by a third model (OpenAI GPT-6.1-sol via Codex CLI, reasoning effort high) from [`hidden-tests/prompt.md`](hidden-tests/prompt.md), never shown to the agents. H1-H5 = 12 leak checks (other ways the private face/thumbnail can still leak), H6 = 3 checks that normal behaviour is not blocked. Base scores 3/15 (only H6).
 - **Orchestration:** [`setup/orchestrate.sh`](setup/orchestrate.sh), table: [`setup/aggregate.py`](setup/aggregate.py).
 
 ## Branches

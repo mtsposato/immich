@@ -11,3 +11,4 @@ K  single       claude-haiku-5-5   high       -                  -
 L  loop         claude-opus-5-5    medium     claude-opus-5-5    medium
 A  single       claude-opus-5-5    high       -                  -
 B  two          claude-opus-5-5    high       claude-opus-5-5    high
+M  two          claude-opus-5-5    medium     claude-opus-5-5    high

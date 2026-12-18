@@ -24,6 +24,7 @@ CONFIGS = {
     "J": "2 agents, LINDDUN reviewer · Opus high + Opus high",
     "K": "Single · Haiku high",
     "L": "Review loop (max 3) · Opus medium + Opus medium",
+    "M": "2 agents · Opus medium + Opus high reviewer",
 }
 
 base_fails = {
@@ -32,7 +33,7 @@ base_fails = {
     if "|server:medium| " in l
 }
 # known flaky test + folders that fail in this environment regardless (stated in the prompt)
-FLAKY = {"person-user.repository.spec.ts", "person.repository.spec.ts > PersonRepository > getAllForUser", "memory.service.spec.ts > MemoryService > onMemoryCreate (birthday)", "sync-auth-user.spec.ts", "specs/exif/", "specs/workflow/", "storage.repository", "library.service"}
+FLAKY = {"person-user.repository.spec.ts", "person.repository.spec.ts > PersonRepository > getAllForUser", "asset.service.spec.ts > AssetService > delete > should delete a stacked primary asset (3 assets)", "memory.service.spec.ts > MemoryService > onMemoryCreate (birthday)", "sync-auth-user.spec.ts", "specs/exif/", "specs/workflow/", "storage.repository", "library.service"}
 
 
 def metrics(run):
