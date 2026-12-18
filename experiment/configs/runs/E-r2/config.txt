@@ -1,0 +1,1 @@
+mode=single coder=claude-sonnet-5-5/high reviewer=claude-opus-5-5/high max_rounds=3 base=8671f1cd4119a9437d00911b5c40de148c5146d9

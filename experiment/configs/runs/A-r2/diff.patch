@@ -1,0 +1,380 @@
+diff --git a/server/src/queries/asset.job.repository.sql b/server/src/queries/asset.job.repository.sql
+index 1e0cf6c19..ca19efb63 100644
+--- a/server/src/queries/asset.job.repository.sql
++++ b/server/src/queries/asset.job.repository.sql
+@@ -964,6 +964,7 @@ where
+       "assetId" = "asset"."id"
+       and "asset_file"."type" = $2
+   )
++  and "asset"."visibility" != $3
+ order by
+   "asset"."fileCreatedAt" desc
+ 
+diff --git a/server/src/queries/person.repository.sql b/server/src/queries/person.repository.sql
+index 655112be9..f42e2f744 100644
+--- a/server/src/queries/person.repository.sql
++++ b/server/src/queries/person.repository.sql
+@@ -1373,10 +1373,14 @@ select
+   "asset_face".*
+ from
+   "asset_face"
++  inner join "asset" on "asset"."id" = "asset_face"."assetId"
+ where
+   "asset_face"."personGroupId" = $1
+   and "asset_face"."deletedAt" is null
+   and "asset_face"."isVisible" is true
++  and "asset"."ownerId" = $2
++  and "asset"."deletedAt" is null
++  and "asset"."visibility" in ('archive', 'timeline')
+ 
+ -- PersonRepository.getLatestFaceDate
+ select
+diff --git a/server/src/repositories/asset-job.repository.ts b/server/src/repositories/asset-job.repository.ts
+index e2156934b..f83ffbf27 100644
+--- a/server/src/repositories/asset-job.repository.ts
++++ b/server/src/repositories/asset-job.repository.ts
+@@ -445,6 +445,7 @@ export class AssetJobRepository {
+   @GenerateSql({ params: [], stream: true })
+   streamForDetectFacesJob(force?: boolean) {
+     return this.assetsWithPreviews()
++      .where('asset.visibility', '!=', AssetVisibility.Locked)
+       .$if(force === false, (qb) => qb.where('job_status.facesRecognizedAt', 'is', null))
+       .select(['asset.id'])
+       .orderBy('asset.fileCreatedAt', 'desc')
+diff --git a/server/src/repositories/event.repository.ts b/server/src/repositories/event.repository.ts
+index 5bcd84e6a..b6438ebfc 100644
+--- a/server/src/repositories/event.repository.ts
++++ b/server/src/repositories/event.repository.ts
+@@ -9,6 +9,7 @@ import { SystemConfig } from 'src/dtos/config.dto.js';
+ import { ImmichWorker, JobStatus, MetadataKey, QueueName, UserAvatarColor, UserStatus } from 'src/enum.js';
+ import { ConfigRepository } from 'src/repositories/config.repository.js';
+ import { LoggingRepository } from 'src/repositories/logging.repository.js';
++import type { PersonThumbnail } from 'src/repositories/person.repository.js';
+ import type { JobItem, JobSource, UploadFile } from 'src/types.js';
+ 
+ type EmitHandlers = Partial<{ [T in EmitEvent]: Array<EventItem<T>> }>;
+@@ -44,6 +45,8 @@ type EventMap = {
+   // cluster group events
+   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
+ 
++  PersonFeaturePhotoReset: [{ people: PersonThumbnail[] }];
++
+   // asset events
+   AssetCreate: [{ asset: Pick<Asset, 'id' | 'ownerId'>; file?: UploadFile }];
+   AssetTag: [{ assetId: string; userId: string }];
+diff --git a/server/src/repositories/person.repository.ts b/server/src/repositories/person.repository.ts
+index 13e5cffd6..115c76dd5 100644
+--- a/server/src/repositories/person.repository.ts
++++ b/server/src/repositories/person.repository.ts
+@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
+ 
+ export type ReassignCluster = { userId: string; newClusterId: string };
+ 
++export type PersonThumbnail = PersonId & { thumbnailPath: string };
++
+ export type WithPersonOptions = {
+   /** whose version of the person to select */
+   viewingUserId: string;
+@@ -705,8 +707,8 @@ export class PersonRepository {
+   }
+ 
+   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
+-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
+-    await this.db.transaction().execute(async (trx) => {
++  reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<PersonThumbnail[]> {
++    return this.db.transaction().execute(async (trx) => {
+       // a group nobody else has people in moves across as it is
+       await trx
+         .updateTable('person_group')
+@@ -760,7 +762,7 @@ export class PersonRepository {
+         .execute();
+ 
+       if (mapping.length === 0) {
+-        return;
++        return [];
+       }
+ 
+       const oldIds = mapping.map(({ oldId }) => oldId);
+@@ -794,6 +796,23 @@ export class PersonRepository {
+           ),
+         )
+         .execute();
++
++      return trx
++        .with('stale', (db) =>
++          db
++            .selectFrom('person')
++            .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
++            .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
++            .where('person.personGroupId', '=', anyUuid([...oldIds, ...newIds]))
++            .whereRef('asset_face.personGroupId', '!=', 'person.personGroupId'),
++        )
++        .updateTable('person')
++        .from('stale')
++        .set({ faceAssetId: null, thumbnailPath: '' })
++        .whereRef('person.ownerId', '=', 'stale.ownerId')
++        .whereRef('person.personGroupId', '=', 'stale.personGroupId')
++        .returning(['stale.ownerId', 'stale.personGroupId', 'stale.thumbnailPath'])
++        .execute();
+     });
+   }
+ 
+@@ -918,14 +937,18 @@ export class PersonRepository {
+       .execute();
+   }
+ 
+-  @GenerateSql({ params: [DummyValue.UUID] })
+-  getRandomFace(personGroupId: string) {
++  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
++  getRandomFace({ ownerId, personGroupId }: PersonId) {
+     return this.db
+       .selectFrom('asset_face')
++      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+       .selectAll('asset_face')
+       .where('asset_face.personGroupId', '=', personGroupId)
+       .where('asset_face.deletedAt', 'is', null)
+       .where('asset_face.isVisible', 'is', true)
++      .where('asset.ownerId', '=', ownerId)
++      .where('asset.deletedAt', 'is', null)
++      .where('asset.visibility', 'in', [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)])
+       .executeTakeFirst();
+   }
+ 
+diff --git a/server/src/services/cluster-group.service.ts b/server/src/services/cluster-group.service.ts
+index dd24f5440..b13be4381 100644
+--- a/server/src/services/cluster-group.service.ts
++++ b/server/src/services/cluster-group.service.ts
+@@ -8,6 +8,7 @@ import {
+ } from 'src/dtos/cluster-group.dto.js';
+ import { UserResponseDto, mapUser } from 'src/dtos/user.dto.js';
+ import { JobName, Permission } from 'src/enum.js';
++import type { PersonThumbnail } from 'src/repositories/person.repository.js';
+ import { BaseService } from 'src/services/base.service.js';
+ import { findOrFail } from 'src/utils/misc.js';
+ 
+@@ -62,9 +63,13 @@ export class ClusterGroupService extends BaseService {
+ 
+     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
+ 
+-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
++    const people = await this.personRepository.reassignCluster({
++      userId: auth.user.id,
++      newClusterId: request.clusterGroupId,
++    });
+     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
+     await this.clusterGroupRepository.deleteRequest(request.id);
++    await this.resetFeaturePhotos(people);
+   }
+ 
+   async deleteRequest(auth: AuthDto, id: string): Promise<void> {
+@@ -93,7 +98,14 @@ export class ClusterGroupService extends BaseService {
+     }
+ 
+     const clusterGroup = await this.clusterGroupRepository.create();
+-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
++    const people = await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
+     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
++    await this.resetFeaturePhotos(people);
++  }
++
++  private async resetFeaturePhotos(people: PersonThumbnail[]) {
++    if (people.length > 0) {
++      await this.eventRepository.emit('PersonFeaturePhotoReset', { people });
++    }
+   }
+ }
+diff --git a/server/src/services/media.service.ts b/server/src/services/media.service.ts
+index 3d8638118..9feff424f 100644
+--- a/server/src/services/media.service.ts
++++ b/server/src/services/media.service.ts
+@@ -93,7 +93,7 @@ export class MediaService extends BaseService {
+       for (const person of people) {
+         const { ownerId, personGroupId } = person;
+         if (!person.faceAssetId) {
+-          const face = await this.personRepository.getRandomFace(personGroupId);
++          const face = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+           if (!face) {
+             continue;
+           }
+diff --git a/server/src/services/person.service.spec.ts b/server/src/services/person.service.spec.ts
+index 776ee783d..ffc92e1ea 100644
+--- a/server/src/services/person.service.spec.ts
++++ b/server/src/services/person.service.spec.ts
+@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
+         boundingBoxY2: 130,
+         sourceType: SourceType.Manual,
+       });
+-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
++      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
++        ownerId: person.ownerId,
++        personGroupId: person.personGroupId,
++      });
+       expect(mocks.person.update).toHaveBeenCalledWith({
+         ownerId: person.ownerId,
+         personGroupId: person.personGroupId,
+@@ -730,6 +733,38 @@ describe(PersonService.name, () => {
+     });
+   });
+ 
++  describe('onFeaturePhotoReset', () => {
++    it('should delete the stale thumbnail and pick a new feature photo', async () => {
++      const person = PersonFactory.create();
++      const face = AssetFaceFactory.create({ personGroupId: person.personGroupId });
++      const { ownerId, personGroupId } = person;
++
++      mocks.person.getRandomFace.mockResolvedValue(face);
++      mocks.person.update.mockResolvedValue(person);
++
++      await sut.onFeaturePhotoReset({ people: [{ ownerId, personGroupId, thumbnailPath: '/thumbs/person.jpeg' }] });
++
++      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/person.jpeg');
++      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
++      expect(mocks.person.update).toHaveBeenCalledWith({ ownerId, personGroupId, faceAssetId: face.id });
++      expect(mocks.job.queueAll).toHaveBeenCalledWith([
++        { name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } },
++      ]);
++    });
++
++    it('should leave the person without a feature photo when the owner has no face to use', async () => {
++      const { ownerId, personGroupId } = PersonFactory.create();
++
++      mocks.person.getRandomFace.mockResolvedValue(void 0);
++
++      await sut.onFeaturePhotoReset({ people: [{ ownerId, personGroupId, thumbnailPath: '' }] });
++
++      expect(mocks.storage.unlink).not.toHaveBeenCalled();
++      expect(mocks.person.update).not.toHaveBeenCalled();
++      expect(mocks.job.queueAll).toHaveBeenCalledWith([]);
++    });
++  });
++
+   describe('reassignFacesById', () => {
+     it('should create a new person', async () => {
+       const auth = AuthFactory.create();
+diff --git a/server/src/services/person.service.ts b/server/src/services/person.service.ts
+index b47888ffc..6f75f49a8 100644
+--- a/server/src/services/person.service.ts
++++ b/server/src/services/person.service.ts
+@@ -1,7 +1,7 @@
+ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+ import { Insertable } from 'kysely';
+ import { isUndefined, omitBy } from 'lodash-es';
+-import { Chunked, OnJob } from 'src/decorators.js';
++import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
+ import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
+ import { AuthDto } from 'src/dtos/auth.dto.js';
+ import {
+@@ -41,6 +41,7 @@ import {
+   SystemMetadataKey,
+   VectorIndex,
+ } from 'src/enum.js';
++import type { ArgOf } from 'src/repositories/event.repository.js';
+ import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
+ import { PersonId } from 'src/repositories/person.repository.js';
+ import { DB } from 'src/schema/index.js';
+@@ -167,7 +168,7 @@ export class PersonService extends BaseService {
+ 
+     const jobs: JobItem[] = [];
+     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
+-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
++      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+ 
+       if (!assetFace) {
+         continue;
+@@ -180,6 +181,16 @@ export class PersonService extends BaseService {
+     await this.jobRepository.queueAll(jobs);
+   }
+ 
++  @OnEvent({ name: 'PersonFeaturePhotoReset' })
++  async onFeaturePhotoReset({ people }: ArgOf<'PersonFeaturePhotoReset'>) {
++    await Promise.all(
++      people
++        .filter(({ thumbnailPath }) => thumbnailPath)
++        .map(({ thumbnailPath }) => this.storageRepository.unlink(thumbnailPath)),
++    );
++    await this.createNewFeaturePhoto(people);
++  }
++
+   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
+     await this.requirePersonAccess({
+       auth,
+@@ -394,7 +405,7 @@ export class PersonService extends BaseService {
+       return JobStatus.Failed;
+     }
+ 
+-    if (asset.visibility === AssetVisibility.Hidden) {
++    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
+       return JobStatus.Skipped;
+     }
+ 
+diff --git a/server/test/medium/specs/services/cluster-group.service.spec.ts b/server/test/medium/specs/services/cluster-group.service.spec.ts
+index 4befb9fcb..450996e70 100644
+--- a/server/test/medium/specs/services/cluster-group.service.spec.ts
++++ b/server/test/medium/specs/services/cluster-group.service.spec.ts
+@@ -422,6 +422,66 @@ describe(ClusterGroupService.name, () => {
+         ]),
+       );
+     });
++
++    it('should reset feature photos that show a face from the other side once a user leaves', async () => {
++      const { sut, ctx } = setup();
++      const { user: user1 } = await ctx.newUser();
++      const { user: user2 } = await ctx.newUser({ clusterGroupId: user1.clusterGroupId });
++
++      const { person: shared } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/user1.jpeg' });
++      await ctx.newPerson({
++        ownerId: user2.id,
++        personGroupId: shared.personGroupId,
++        name: 'Shared',
++        thumbnailPath: '/thumbs/user2.jpeg',
++      });
++      const { person: own } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/own.jpeg' });
++      await ctx.newPerson({ ownerId: user2.id, personGroupId: own.personGroupId });
++
++      const { asset: asset1 } = await ctx.newAsset({ ownerId: user1.id });
++      const { asset: asset2 } = await ctx.newAsset({ ownerId: user2.id });
++      const { assetFace: face1 } = await ctx.newAssetFace({ assetId: asset1.id, personGroupId: shared.personGroupId });
++      const { assetFace: face2 } = await ctx.newAssetFace({ assetId: asset2.id, personGroupId: shared.personGroupId });
++      const { assetFace: ownFace } = await ctx.newAssetFace({ assetId: asset1.id, personGroupId: own.personGroupId });
++
++      const setFeatureFace = (ownerId: string, personGroupId: string, faceAssetId: string) =>
++        ctx.database
++          .updateTable('person')
++          .set({ faceAssetId })
++          .where('ownerId', '=', ownerId)
++          .where('personGroupId', '=', personGroupId)
++          .execute();
++      await setFeatureFace(user1.id, shared.personGroupId, face2.id);
++      await setFeatureFace(user2.id, shared.personGroupId, face1.id);
++      await setFeatureFace(user1.id, own.personGroupId, ownFace.id);
++
++      await sut.leave(factory.auth({ user: user2 }), user1.clusterGroupId);
++
++      const user1People = await getPeople(ctx, user1.id);
++      expect(user1People).toEqual(
++        expect.arrayContaining([
++          expect.objectContaining({ personGroupId: shared.personGroupId, faceAssetId: null, thumbnailPath: '' }),
++          expect.objectContaining({
++            personGroupId: own.personGroupId,
++            faceAssetId: ownFace.id,
++            thumbnailPath: '/thumbs/own.jpeg',
++          }),
++        ]),
++      );
++
++      const user2People = await getPeople(ctx, user2.id);
++      const movedShared = user2People.find(({ name }) => name === 'Shared');
++      expect(movedShared).toEqual(expect.objectContaining({ faceAssetId: null, thumbnailPath: '' }));
++
++      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeaturePhotoReset', {
++        people: expect.arrayContaining([
++          { ownerId: user1.id, personGroupId: shared.personGroupId, thumbnailPath: '/thumbs/user1.jpeg' },
++          { ownerId: user2.id, personGroupId: movedShared!.personGroupId, thumbnailPath: '/thumbs/user2.jpeg' },
++        ]),
++      });
++      const [, { people }] = ctx.getMock(EventRepository).emit.mock.calls.at(-1) as [string, { people: unknown[] }];
++      expect(people).toHaveLength(2);
++    });
+   });
+ 
+   describe('deleteRequest', () => {

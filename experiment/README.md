@@ -19,6 +19,9 @@ See each round's code: `git diff ai-native/base 930863195` (round 1) and `git di
 - Script: [`setup/run.sh`](setup/run.sh), metrics: [`setup/summarize.py`](setup/summarize.py).
 - Afterwards the tests were run by us, not taken from the agents' own claims.
 
+## Follow-up: 12 configurations
+See [`configs/`](configs/): 12 set-ups (single, self-review, 2 agents, LINDDUN reviewer, review loop; Opus/Sonnet/Haiku; medium/high effort), each run twice and scored on a hidden test set. Table: [`configs/results.md`](configs/results.md).
+
 ## Files
 - [`results.md`](results.md): comparison table and conclusion.
 - [`review.md`](review.md): the full review the reviewer gave (8 findings).

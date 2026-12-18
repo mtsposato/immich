@@ -1,0 +1,178 @@
+diff --git a/server/src/queries/asset.job.repository.sql b/server/src/queries/asset.job.repository.sql
+index 1e0cf6c19..ca19efb63 100644
+--- a/server/src/queries/asset.job.repository.sql
++++ b/server/src/queries/asset.job.repository.sql
+@@ -964,6 +964,7 @@ where
+       "assetId" = "asset"."id"
+       and "asset_file"."type" = $2
+   )
++  and "asset"."visibility" != $3
+ order by
+   "asset"."fileCreatedAt" desc
+ 
+diff --git a/server/src/queries/person.repository.sql b/server/src/queries/person.repository.sql
+index 655112be9..525e3a16c 100644
+--- a/server/src/queries/person.repository.sql
++++ b/server/src/queries/person.repository.sql
+@@ -1373,10 +1373,14 @@ select
+   "asset_face".*
+ from
+   "asset_face"
++  inner join "asset" on "asset"."id" = "asset_face"."assetId"
+ where
+   "asset_face"."personGroupId" = $1
+   and "asset_face"."deletedAt" is null
+   and "asset_face"."isVisible" is true
++  and "asset"."ownerId" = $2
++  and "asset"."deletedAt" is null
++  and "asset"."visibility" not in ($3, $4)
+ 
+ -- PersonRepository.getLatestFaceDate
+ select
+diff --git a/server/src/repositories/asset-job.repository.ts b/server/src/repositories/asset-job.repository.ts
+index e2156934b..f83ffbf27 100644
+--- a/server/src/repositories/asset-job.repository.ts
++++ b/server/src/repositories/asset-job.repository.ts
+@@ -445,6 +445,7 @@ export class AssetJobRepository {
+   @GenerateSql({ params: [], stream: true })
+   streamForDetectFacesJob(force?: boolean) {
+     return this.assetsWithPreviews()
++      .where('asset.visibility', '!=', AssetVisibility.Locked)
+       .$if(force === false, (qb) => qb.where('job_status.facesRecognizedAt', 'is', null))
+       .select(['asset.id'])
+       .orderBy('asset.fileCreatedAt', 'desc')
+diff --git a/server/src/repositories/person.repository.ts b/server/src/repositories/person.repository.ts
+index 13e5cffd6..e3c307bf7 100644
+--- a/server/src/repositories/person.repository.ts
++++ b/server/src/repositories/person.repository.ts
+@@ -797,6 +797,40 @@ export class PersonRepository {
+     });
+   }
+ 
++  async clearCrossOwnerFeatureFaces(userId: string) {
++    const crossesOwner = this.crossOwnerFeatureFace(userId);
++
++    return this.db.transaction().execute(async (trx) => {
++      const people = await trx
++        .selectFrom('person')
++        .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
++        .where(crossesOwner)
++        .execute();
++
++      await trx.updateTable('person').set({ faceAssetId: null, thumbnailPath: '' }).where(crossesOwner).execute();
++
++      return people;
++    });
++  }
++
++  private crossOwnerFeatureFace(userId: string) {
++    return (eb: ExpressionBuilder<DB, 'person'>) => {
++      const featureFaceOwnedBy = (operator: '=' | '!=') =>
++        eb.exists(
++          eb
++            .selectFrom('asset_face')
++            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
++            .whereRef('asset_face.id', '=', 'person.faceAssetId')
++            .where('asset.ownerId', operator, userId),
++        );
++
++      return eb.or([
++        eb.and([eb('person.ownerId', '!=', userId), featureFaceOwnedBy('=')]),
++        eb.and([eb('person.ownerId', '=', userId), featureFaceOwnedBy('!=')]),
++      ]);
++    };
++  }
++
+   @GenerateSql({ params: [DummyValue.UUID, 2] })
+   async createGroups(personGroups: Insertable<PersonGroupTable>[]) {
+     if (personGroups.length === 0) {
+@@ -918,14 +952,18 @@ export class PersonRepository {
+       .execute();
+   }
+ 
+-  @GenerateSql({ params: [DummyValue.UUID] })
+-  getRandomFace(personGroupId: string) {
++  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
++  getRandomFace({ ownerId, personGroupId }: PersonId) {
+     return this.db
+       .selectFrom('asset_face')
+       .selectAll('asset_face')
++      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+       .where('asset_face.personGroupId', '=', personGroupId)
+       .where('asset_face.deletedAt', 'is', null)
+       .where('asset_face.isVisible', 'is', true)
++      .where('asset.ownerId', '=', ownerId)
++      .where('asset.deletedAt', 'is', null)
++      .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked])
+       .executeTakeFirst();
+   }
+ 
+diff --git a/server/src/services/cluster-group.service.ts b/server/src/services/cluster-group.service.ts
+index dd24f5440..1b7cbf6e2 100644
+--- a/server/src/services/cluster-group.service.ts
++++ b/server/src/services/cluster-group.service.ts
+@@ -94,6 +94,13 @@ export class ClusterGroupService extends BaseService {
+ 
+     const clusterGroup = await this.clusterGroupRepository.create();
+     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
++    const clearedPeople = await this.personRepository.clearCrossOwnerFeatureFaces(auth.user.id);
+     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
++
++    await Promise.all(
++      clearedPeople
++        .filter(({ thumbnailPath }) => thumbnailPath)
++        .map(({ thumbnailPath }) => this.storageRepository.unlink(thumbnailPath)),
++    );
+   }
+ }
+diff --git a/server/src/services/media.service.ts b/server/src/services/media.service.ts
+index 3d8638118..9feff424f 100644
+--- a/server/src/services/media.service.ts
++++ b/server/src/services/media.service.ts
+@@ -93,7 +93,7 @@ export class MediaService extends BaseService {
+       for (const person of people) {
+         const { ownerId, personGroupId } = person;
+         if (!person.faceAssetId) {
+-          const face = await this.personRepository.getRandomFace(personGroupId);
++          const face = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+           if (!face) {
+             continue;
+           }
+diff --git a/server/src/services/person.service.spec.ts b/server/src/services/person.service.spec.ts
+index 776ee783d..f4ba13ff8 100644
+--- a/server/src/services/person.service.spec.ts
++++ b/server/src/services/person.service.spec.ts
+@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
+         boundingBoxY2: 130,
+         sourceType: SourceType.Manual,
+       });
+-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
++      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
++        ownerId: person.ownerId,
++        personGroupId: person.personGroupId,
++      });
+       expect(mocks.person.update).toHaveBeenCalledWith({
+         ownerId: person.ownerId,
+         personGroupId: person.personGroupId,
+diff --git a/server/src/services/person.service.ts b/server/src/services/person.service.ts
+index b47888ffc..0fff44759 100644
+--- a/server/src/services/person.service.ts
++++ b/server/src/services/person.service.ts
+@@ -167,7 +167,7 @@ export class PersonService extends BaseService {
+ 
+     const jobs: JobItem[] = [];
+     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
+-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
++      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+ 
+       if (!assetFace) {
+         continue;
+@@ -394,7 +394,7 @@ export class PersonService extends BaseService {
+       return JobStatus.Failed;
+     }
+ 
+-    if (asset.visibility === AssetVisibility.Hidden) {
++    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
+       return JobStatus.Skipped;
+     }
+ 

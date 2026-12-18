@@ -1,0 +1,20 @@
+# Configuration comparison: 12 set-ups x 2 repetitions (18 Dec 2026)
+
+Question: which AI configuration fixes PI4 + PI5 best with the fewest tokens?
+
+- **Same start for every run:** a fresh clone of `ai-native/base` (no git remote), the same task prompt ([`../setup/prompt.md`](../setup/prompt.md)), fresh headless Claude Code sessions (no memory, CLAUDE.md, hooks, MCP or subagents).
+- **Configurations:** [`setup/matrix.txt`](setup/matrix.txt). Modes in [`setup/run2.sh`](setup/run2.sh): `single`, `selfreview` (single + [`selfreview-addition.md`](setup/selfreview-addition.md)), `two` (coder → fresh reviewer → same coder), `two-linddun` (reviewer with [`reviewer-prompt-linddun.md`](setup/reviewer-prompt-linddun.md)), `loop` (review rounds until the reviewer says no changes are needed, max 3; [`verdict-addition.md`](setup/verdict-addition.md)).
+- **Evaluation** ([`setup/evaluate.sh`](setup/evaluate.sh)), run by us after each run: the 10 visible PI4/PI5 tests, the full unit suite, the full medium suite (regressions vs base), and a **hidden test set**.
+- **Hidden tests** ([`hidden-tests/`](hidden-tests/)): written beforehand by a third model (OpenAI Codex) from [`hidden-tests/prompt.md`](hidden-tests/prompt.md), never shown to the agents. H1-H5 = 12 leak checks (other ways the private face/thumbnail can still leak), H6 = 3 checks that normal behaviour is not blocked. Base scores 3/15 (only H6).
+- **Orchestration:** [`setup/orchestrate.sh`](setup/orchestrate.sh), table: [`setup/aggregate.py`](setup/aggregate.py).
+
+## Files
+- [`results.md`](results.md): the big table (mean per configuration, best value in bold) and the per-run table.
+- [`runs/<config>-r<n>/`](runs/): per run the config, time/token summary, review(s), the code diff, git facts and the PI/hidden test output.
+
+## Limitations
+- n = 2 per configuration.
+- Hidden scenarios H1-H4 were derived from the findings of the reviewer in configuration B (round 1), which may favour set-ups like B.
+- Cost is Claude Code's API-equivalent estimate; all runs used the subscription.
+- Known flaky medium tests (each re-run and passing) are excluded from the regression count; see `FLAKY` in `aggregate.py`.
+- Raw agent transcripts (JSONL, ~38 MB) are kept locally, not in this branch.

@@ -1,0 +1,13 @@
+# id   mode         coder_model        coder_eff  rev_model          rev_eff
+C  single       claude-opus-5-5    medium     -                  -
+D  two          claude-opus-5-5    medium     claude-opus-5-5    medium
+E  single       claude-sonnet-5-5  high       -                  -
+F  two          claude-sonnet-5-5  high       claude-opus-5-5    high
+G  two          claude-opus-5-5    high       claude-sonnet-5-5  high
+H  two          claude-sonnet-5-5  high       claude-sonnet-5-5  high
+I  selfreview   claude-opus-5-5    high       -                  -
+J  two-linddun  claude-opus-5-5    high       claude-opus-5-5    high
+K  single       claude-haiku-5-5   high       -                  -
+L  loop         claude-opus-5-5    medium     claude-opus-5-5    medium
+A  single       claude-opus-5-5    high       -                  -
+B  two          claude-opus-5-5    high       claude-opus-5-5    high

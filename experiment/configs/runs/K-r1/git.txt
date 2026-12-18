@@ -1,0 +1,6 @@
+commits=1
+uncommitted=0
+pi_tests_untouched=yes
+diff_all= 9 files changed, 94 insertions(+), 8 deletions(-)
+diff_src= 6 files changed, 63 insertions(+), 6 deletions(-)
+diff_tests= 1 file changed, 4 insertions(+), 1 deletion(-)

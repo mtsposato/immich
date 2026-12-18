@@ -1,0 +1,145 @@
+diff --git a/server/src/repositories/asset-job.repository.ts b/server/src/repositories/asset-job.repository.ts
+index e2156934b..f83ffbf27 100644
+--- a/server/src/repositories/asset-job.repository.ts
++++ b/server/src/repositories/asset-job.repository.ts
+@@ -445,6 +445,7 @@ export class AssetJobRepository {
+   @GenerateSql({ params: [], stream: true })
+   streamForDetectFacesJob(force?: boolean) {
+     return this.assetsWithPreviews()
++      .where('asset.visibility', '!=', AssetVisibility.Locked)
+       .$if(force === false, (qb) => qb.where('job_status.facesRecognizedAt', 'is', null))
+       .select(['asset.id'])
+       .orderBy('asset.fileCreatedAt', 'desc')
+diff --git a/server/src/repositories/person.repository.ts b/server/src/repositories/person.repository.ts
+index 13e5cffd6..5eb669be0 100644
+--- a/server/src/repositories/person.repository.ts
++++ b/server/src/repositories/person.repository.ts
+@@ -103,6 +103,19 @@ export type WithPersonOptions = {
+   viewingUserId: string;
+ };
+ 
++const ownFeaturePhotoAssets = (
++  eb: ExpressionBuilder<DB, 'asset_face'>,
++  assetIdRef: 'asset_face.assetId',
++  ownerId: string,
++) =>
++  eb
++    .selectFrom('asset')
++    .select('asset.id')
++    .whereRef('asset.id', '=', assetIdRef)
++    .where('asset.ownerId', '=', ownerId)
++    .where('asset.deletedAt', 'is', null)
++    .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked]);
++
+ const withSharing = (userId: string) => (eb: ExpressionBuilder<DB, 'person'>) => [
+   jsonArrayFrom(
+     eb
+@@ -794,6 +807,39 @@ export class PersonRepository {
+           ),
+         )
+         .execute();
++
++      await trx
++        .updateTable('person')
++        .set(({ selectFrom }) => ({
++          thumbnailPath: '',
++          faceAssetId: selectFrom('asset_face')
++            .select('asset_face.id')
++            .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
++            .where('asset_face.deletedAt', 'is', null)
++            .where('asset_face.isVisible', 'is', true)
++            .where(({ exists, selectFrom }) =>
++              exists(
++                selectFrom('asset')
++                  .select('asset.id')
++                  .whereRef('asset.id', '=', 'asset_face.assetId')
++                  .whereRef('asset.ownerId', '=', 'person.ownerId')
++                  .where('asset.deletedAt', 'is', null)
++                  .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked]),
++              ),
++            )
++            .limit(1),
++        }))
++        .where('person.personGroupId', '=', anyUuid([...oldIds, ...newIds]))
++        .where(({ exists, selectFrom }) =>
++          exists(
++            selectFrom('asset_face')
++              .innerJoin('asset', 'asset.id', 'asset_face.assetId')
++              .select('asset_face.id')
++              .whereRef('asset_face.id', '=', 'person.faceAssetId')
++              .whereRef('asset.ownerId', '!=', 'person.ownerId'),
++          ),
++        )
++        .execute();
+     });
+   }
+ 
+@@ -918,14 +964,15 @@ export class PersonRepository {
+       .execute();
+   }
+ 
+-  @GenerateSql({ params: [DummyValue.UUID] })
+-  getRandomFace(personGroupId: string) {
++  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
++  getRandomFace({ ownerId, personGroupId }: { ownerId: string; personGroupId: string }) {
+     return this.db
+       .selectFrom('asset_face')
+       .selectAll('asset_face')
+       .where('asset_face.personGroupId', '=', personGroupId)
+       .where('asset_face.deletedAt', 'is', null)
+       .where('asset_face.isVisible', 'is', true)
++      .where((eb) => eb.exists(ownFeaturePhotoAssets(eb, 'asset_face.assetId', ownerId)))
+       .executeTakeFirst();
+   }
+ 
+diff --git a/server/src/services/media.service.ts b/server/src/services/media.service.ts
+index 3d8638118..9feff424f 100644
+--- a/server/src/services/media.service.ts
++++ b/server/src/services/media.service.ts
+@@ -93,7 +93,7 @@ export class MediaService extends BaseService {
+       for (const person of people) {
+         const { ownerId, personGroupId } = person;
+         if (!person.faceAssetId) {
+-          const face = await this.personRepository.getRandomFace(personGroupId);
++          const face = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+           if (!face) {
+             continue;
+           }
+diff --git a/server/src/services/person.service.spec.ts b/server/src/services/person.service.spec.ts
+index 776ee783d..f4ba13ff8 100644
+--- a/server/src/services/person.service.spec.ts
++++ b/server/src/services/person.service.spec.ts
+@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
+         boundingBoxY2: 130,
+         sourceType: SourceType.Manual,
+       });
+-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
++      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
++        ownerId: person.ownerId,
++        personGroupId: person.personGroupId,
++      });
+       expect(mocks.person.update).toHaveBeenCalledWith({
+         ownerId: person.ownerId,
+         personGroupId: person.personGroupId,
+diff --git a/server/src/services/person.service.ts b/server/src/services/person.service.ts
+index b47888ffc..0fff44759 100644
+--- a/server/src/services/person.service.ts
++++ b/server/src/services/person.service.ts
+@@ -167,7 +167,7 @@ export class PersonService extends BaseService {
+ 
+     const jobs: JobItem[] = [];
+     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
+-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
++      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
+ 
+       if (!assetFace) {
+         continue;
+@@ -394,7 +394,7 @@ export class PersonService extends BaseService {
+       return JobStatus.Failed;
+     }
+ 
+-    if (asset.visibility === AssetVisibility.Hidden) {
++    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
+       return JobStatus.Skipped;
+     }
+ 
