@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -809,6 +812,40 @@ describe(PersonService.name, () => {
       expect(mocks.person.delete).toHaveBeenCalledWith([person.personGroupId], undefined);
       expect(mocks.person.deleteEmptyGroups).toHaveBeenCalledWith();
       expect(mocks.storage.unlink).toHaveBeenCalledWith(person.thumbnailPath);
+    });
+  });
+
+  describe('onPersonFeatureFaceReset', () => {
+    it('should remove the old thumbnail and pick a new feature photo from the owner', async () => {
+      const person = PersonFactory.create({ thumbnailPath: '/thumbnails/person.jpeg' });
+      const face = AssetFaceFactory.create({ personGroupId: person.personGroupId });
+      const { ownerId, personGroupId } = person;
+
+      mocks.person.getRandomFace.mockResolvedValue(face);
+      mocks.person.update.mockResolvedValue({ ...person, faceAssetId: face.id });
+
+      await sut.onPersonFeatureFaceReset({
+        people: [{ ownerId, personGroupId, thumbnailPath: '/thumbnails/person.jpeg' }],
+      });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/person.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+      expect(mocks.person.update).toHaveBeenCalledWith({ ownerId, personGroupId, faceAssetId: face.id });
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } },
+      ]);
+    });
+
+    it('should not unlink a person without a thumbnail', async () => {
+      const { ownerId, personGroupId } = PersonFactory.create();
+
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.onPersonFeatureFaceReset({ people: [{ ownerId, personGroupId, thumbnailPath: '' }] });
+
+      expect(mocks.storage.unlink).not.toHaveBeenCalled();
+      expect(mocks.person.update).not.toHaveBeenCalled();
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([]);
     });
   });
 
