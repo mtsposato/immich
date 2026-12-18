@@ -918,15 +918,41 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  clearFeatureFacesOfOtherOwners(clusterGroupId: string) {
+    return this.db
+      .with('foreign_feature', (db) =>
+        db
+          .selectFrom('person')
+          .innerJoin('user', 'user.id', 'person.ownerId')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath as previousThumbnailPath'])
+          .where('user.clusterGroupId', '=', clusterGroupId)
+          .whereRef('asset.ownerId', '!=', 'person.ownerId'),
+      )
+      .updateTable('person')
+      .from('foreign_feature')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'foreign_feature.ownerId')
+      .whereRef('person.personGroupId', '=', 'foreign_feature.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'foreign_feature.previousThumbnailPath'])
+      .execute();
   }
 
   @GenerateSql()
