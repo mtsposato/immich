@@ -707,6 +707,15 @@ export class PersonRepository {
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
   async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
     await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('person')
+        .set({ faceAssetId: null, thumbnailPath: '' })
+        .where('person.ownerId', '!=', userId)
+        .where('person.faceAssetId', 'in', (eb) =>
+          eb.selectFrom('asset_face').select('asset_face.id').where('asset_face.ownerId', '=', userId),
+        )
+        .execute();
+
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -918,14 +927,17 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 
