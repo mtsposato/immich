@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,6 +41,7 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -160,6 +161,17 @@ export class PersonService extends BaseService {
     return faces.map((face) => mapFaces(face, asset.edits, assetDimensions));
   }
 
+  @OnEvent({ name: 'PersonFeatureFaceReset' })
+  async onPersonFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceReset'>) {
+    for (const { thumbnailPath } of people) {
+      if (thumbnailPath) {
+        await this.storageRepository.unlink(thumbnailPath);
+      }
+    }
+
+    await this.createNewFeaturePhoto(people);
+  }
+
   async createNewFeaturePhoto(changeFeaturePhoto: PersonId[]) {
     this.logger.debug(
       `Changing feature photos for ${changeFeaturePhoto.length} ${changeFeaturePhoto.length > 1 ? 'people' : 'person'}`,
@@ -167,7 +179,7 @@ export class PersonService extends BaseService {
 
     const jobs: JobItem[] = [];
     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
+      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
 
       if (!assetFace) {
         continue;
@@ -394,7 +406,7 @@ export class PersonService extends BaseService {
       return JobStatus.Failed;
     }
 
-    if (asset.visibility === AssetVisibility.Hidden) {
+    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
       return JobStatus.Skipped;
     }
 

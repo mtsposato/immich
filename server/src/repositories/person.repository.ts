@@ -6,6 +6,7 @@ import {
   type Insertable,
   type Kysely,
   type SqlBool,
+  type Transaction,
   type Updateable,
 } from 'kysely';
 import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
@@ -97,6 +98,8 @@ export type GetFacesOptions = WithPersonOptions & { isVisible?: boolean };
 export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
+
+export type PersonWithThumbnail = PersonId & { thumbnailPath: string };
 
 export type WithPersonOptions = {
   /** whose version of the person to select */
@@ -705,96 +708,127 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
-      // a group nobody else has people in moves across as it is
-      await trx
-        .updateTable('person_group')
-        .set({ clusterGroupId: newClusterId })
-        .where('person_group.id', 'in', (eb) =>
-          eb.selectFrom('person').select('person.personGroupId').where('person.ownerId', '=', userId),
-        )
-        .where(({ not, exists, selectFrom }) =>
-          not(
-            exists(
-              selectFrom('person')
-                .select('person.personGroupId')
-                .whereRef('person.personGroupId', '=', 'person_group.id')
-                .where('person.ownerId', '!=', userId),
-            ),
-          ),
-        )
-        .execute();
-
-      // the rest is shared with someone else, so this user gets a group of their own for each
-      const mapping = await trx
-        .with('shared', (db) =>
-          db
-            .selectFrom('person')
-            .select('person.personGroupId as oldId')
-            .distinct()
-            .where('person.ownerId', '=', userId)
-            .where(({ exists, selectFrom }) =>
-              exists(
-                selectFrom('person as other')
-                  .select('other.personGroupId')
-                  .whereRef('other.personGroupId', '=', 'person.personGroupId')
-                  .where('other.ownerId', '!=', userId),
-              ),
-            ),
-        )
-        .with(
-          (cte) => cte('mapping').materialized(),
-          (db) => db.selectFrom('shared').select(['shared.oldId', sql<string>`uuid_generate_v4()`.as('newId')]),
-        )
-        .with('created', (db) =>
-          db
-            .insertInto('person_group')
-            .columns(['id', 'clusterGroupId'])
-            .expression((eb) =>
-              eb.selectFrom('mapping').select(['mapping.newId', sql.val(newClusterId).as('clusterGroupId')]),
-            ),
-        )
-        .selectFrom('mapping')
-        .select(['mapping.oldId', 'mapping.newId'])
-        .execute();
-
-      if (mapping.length === 0) {
-        return;
-      }
-
-      const oldIds = mapping.map(({ oldId }) => oldId);
-      const newIds = mapping.map(({ newId }) => newId);
-      const remapped = sql<{
-        oldId: string;
-        newId: string;
-      }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as(
-        'mapping',
-      );
-
-      await trx
-        .updateTable('person')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('person.personGroupId', '=', 'mapping.oldId')
-        .where('person.ownerId', '=', userId)
-        .execute();
-
-      await trx
-        .updateTable('asset_face')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
-        .where(({ exists, selectFrom }) =>
-          exists(
-            selectFrom('asset')
-              .select('asset.id')
-              .whereRef('asset.id', '=', 'asset_face.assetId')
-              .where('asset.ownerId', '=', userId),
-          ),
-        )
-        .execute();
+  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<PersonWithThumbnail[]> {
+    return this.db.transaction().execute(async (trx) => {
+      await this.remapClusterGroups(trx, { userId, newClusterId });
+      return this.resetFeatureFacesFromOtherOwners(trx, userId);
     });
+  }
+
+  private async resetFeatureFacesFromOtherOwners(trx: Transaction<DB>, userId: string): Promise<PersonWithThumbnail[]> {
+    const people = await trx
+      .selectFrom('person')
+      .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+      .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+      .whereRef('asset_face.ownerId', '!=', 'person.ownerId')
+      .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset_face.ownerId', '=', userId)]))
+      .execute();
+
+    if (people.length === 0) {
+      return [];
+    }
+
+    await trx
+      .updateTable('person')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .where((eb) =>
+        eb.or(
+          people.map(({ ownerId, personGroupId }) =>
+            eb.and([eb('person.ownerId', '=', ownerId), eb('person.personGroupId', '=', personGroupId)]),
+          ),
+        ),
+      )
+      .execute();
+
+    return people;
+  }
+
+  private async remapClusterGroups(trx: Transaction<DB>, { userId, newClusterId }: ReassignCluster): Promise<void> {
+    // a group nobody else has people in moves across as it is
+    await trx
+      .updateTable('person_group')
+      .set({ clusterGroupId: newClusterId })
+      .where('person_group.id', 'in', (eb) =>
+        eb.selectFrom('person').select('person.personGroupId').where('person.ownerId', '=', userId),
+      )
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('person')
+              .select('person.personGroupId')
+              .whereRef('person.personGroupId', '=', 'person_group.id')
+              .where('person.ownerId', '!=', userId),
+          ),
+        ),
+      )
+      .execute();
+
+    // the rest is shared with someone else, so this user gets a group of their own for each
+    const mapping = await trx
+      .with('shared', (db) =>
+        db
+          .selectFrom('person')
+          .select('person.personGroupId as oldId')
+          .distinct()
+          .where('person.ownerId', '=', userId)
+          .where(({ exists, selectFrom }) =>
+            exists(
+              selectFrom('person as other')
+                .select('other.personGroupId')
+                .whereRef('other.personGroupId', '=', 'person.personGroupId')
+                .where('other.ownerId', '!=', userId),
+            ),
+          ),
+      )
+      .with(
+        (cte) => cte('mapping').materialized(),
+        (db) => db.selectFrom('shared').select(['shared.oldId', sql<string>`uuid_generate_v4()`.as('newId')]),
+      )
+      .with('created', (db) =>
+        db
+          .insertInto('person_group')
+          .columns(['id', 'clusterGroupId'])
+          .expression((eb) =>
+            eb.selectFrom('mapping').select(['mapping.newId', sql.val(newClusterId).as('clusterGroupId')]),
+          ),
+      )
+      .selectFrom('mapping')
+      .select(['mapping.oldId', 'mapping.newId'])
+      .execute();
+
+    if (mapping.length === 0) {
+      return;
+    }
+
+    const oldIds = mapping.map(({ oldId }) => oldId);
+    const newIds = mapping.map(({ newId }) => newId);
+    const remapped = sql<{
+      oldId: string;
+      newId: string;
+    }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as('mapping');
+
+    await trx
+      .updateTable('person')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('person.personGroupId', '=', 'mapping.oldId')
+      .where('person.ownerId', '=', userId)
+      .execute();
+
+    await trx
+      .updateTable('asset_face')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('asset')
+            .select('asset.id')
+            .whereRef('asset.id', '=', 'asset_face.assetId')
+            .where('asset.ownerId', '=', userId),
+        ),
+      )
+      .execute();
   }
 
   @GenerateSql({ params: [DummyValue.UUID, 2] })
@@ -918,14 +952,17 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 

@@ -1161,6 +1161,19 @@ select
   "mapping"."newId"
 from
   "mapping"
+select
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."thumbnailPath"
+from
+  "person"
+  inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+where
+  "asset_face"."ownerId" != "person"."ownerId"
+  and (
+    "person"."ownerId" = $1
+    or "asset_face"."ownerId" = $2
+  )
 commit
 
 -- PersonRepository.createGroups
@@ -1375,8 +1388,11 @@ from
   "asset_face"
 where
   "asset_face"."personGroupId" = $1
+  and "asset_face"."ownerId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" = 'timeline'
+  and "asset_face"."assetDeletedAt" is null
 
 -- PersonRepository.getLatestFaceDate
 select
