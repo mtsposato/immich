@@ -442,6 +442,20 @@ export class AssetJobRepository {
       .stream();
   }
 
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  getForMissingFaceDetection(assetIds: string[]) {
+    if (assetIds.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.assetsWithPreviews()
+      .where('asset.visibility', '!=', AssetVisibility.Locked)
+      .where('asset.id', '=', anyUuid(assetIds))
+      .where('job_status.facesRecognizedAt', 'is', null)
+      .select(['asset.id'])
+      .execute();
+  }
+
   @GenerateSql({ params: [], stream: true })
   streamForDetectFacesJob(force?: boolean) {
     return this.assetsWithPreviews()

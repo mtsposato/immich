@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
-import { MemoryType } from 'src/enum.js';
+import { AssetVisibility, MemoryType } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 import type { SyncAck } from 'src/types.js';
 
@@ -508,6 +508,9 @@ class AssetFaceSync extends BaseSync {
       .innerJoin('user as owner', 'owner.id', 'asset.ownerId')
       .where('owner.clusterGroupId', '=', ({ selectFrom }) =>
         selectFrom('user').select('user.clusterGroupId').where('user.id', '=', options.userId),
+      )
+      .where((eb) =>
+        eb.or([eb('asset.ownerId', '=', options.userId), eb('asset.visibility', '!=', AssetVisibility.Locked)]),
       )
       .stream();
   }

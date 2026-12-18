@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,8 +41,9 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import { FeatureFaceReset, PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -263,7 +264,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -341,9 +346,65 @@ export class PersonService extends BaseService {
     this.logger.debug(`Deleted ${groupIds.length} people`);
   }
 
+  @OnEvent({ name: 'AssetVisibilityUpdateAll' })
+  async onAssetVisibilityUpdate({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdateAll'>) {
+    if (visibility === AssetVisibility.Locked) {
+      await this.removeFaceData(assetIds);
+      return;
+    }
+
+    const assets = await this.assetJobRepository.getForMissingFaceDetection(assetIds);
+    await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetsTrash({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    await this.refreshFeatureFaces(await this.personRepository.resetInvalidFeatureFaces({ assetIds }));
+  }
+
+  @OnEvent({ name: 'AssetDeleteAll' })
+  async onAssetsDelete({ assetIds }: ArgOf<'AssetDeleteAll'>) {
+    await this.refreshFeatureFaces(await this.personRepository.resetInvalidFeatureFaces({ assetIds }));
+  }
+
+  @OnEvent({ name: 'PersonFeatureFaceResetAll' })
+  async onFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceResetAll'>) {
+    await this.refreshFeatureFaces(people);
+  }
+
+  private async removeFaceData(assetIds: string[]) {
+    const resetFeatureFaces = await this.personRepository.resetInvalidFeatureFaces({ assetIds });
+    await this.personRepository.deleteAllFacesForAssets(assetIds);
+    await this.assetRepository.upsertJobStatus(...assetIds.map((assetId) => ({ assetId, facesRecognizedAt: null })));
+    await this.refreshFeatureFaces(resetFeatureFaces);
+  }
+
+  private async refreshFeatureFaces(people: FeatureFaceReset[]) {
+    for (const { previousThumbnailPath } of people) {
+      if (!previousThumbnailPath) {
+        continue;
+      }
+
+      try {
+        await this.storageRepository.unlink(previousThumbnailPath);
+      } catch (error) {
+        this.logger.warn(`Unable to delete person thumbnail ${previousThumbnailPath}: ${error}`);
+      }
+    }
+
+    const jobs = people
+      .filter(({ faceAssetId }) => faceAssetId !== null)
+      .map(
+        ({ ownerId, personGroupId }) =>
+          ({ name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } }) as const,
+      );
+    await this.jobRepository.queueAll(jobs);
+  }
+
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    await this.refreshFeatureFaces(await this.personRepository.resetInvalidFeatureFaces());
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
@@ -575,6 +636,11 @@ export class PersonService extends BaseService {
       if (!face || !face.asset) {
         this.logger.warn(`Face ${id} not found`);
         return JobStatus.Failed;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked || face.asset.deletedAt) {
+        this.logger.debug(`Skipping face ${id} because its asset is locked or trashed`);
+        return JobStatus.Skipped;
       }
 
       if (face.sourceType !== SourceType.MachineLearning) {

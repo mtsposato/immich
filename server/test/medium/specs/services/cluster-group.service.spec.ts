@@ -38,6 +38,31 @@ const getClusterGroupId = async (ctx: ReturnType<typeof setup>['ctx'], userId: s
 const getPeople = (ctx: ReturnType<typeof setup>['ctx'], ownerId: string) =>
   ctx.database.selectFrom('person').selectAll('person').where('person.ownerId', '=', ownerId).execute();
 
+const setupSharedFeatureFace = async () => {
+  const { sut, ctx } = setup(await getKyselyDB());
+  const { user: ann } = await ctx.newUser();
+  const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+  const { person: annCarla } = await ctx.newPerson({ ownerId: ann.id });
+  await ctx.newPerson({ ownerId: bob.id, personGroupId: annCarla.personGroupId });
+  const { asset: bobsPhoto } = await ctx.newAsset({ ownerId: bob.id });
+  const { assetFace: bobsFace } = await ctx.newAssetFace({
+    assetId: bobsPhoto.id,
+    personGroupId: annCarla.personGroupId,
+  });
+  const { asset: annsPhoto } = await ctx.newAsset({ ownerId: ann.id });
+  const { assetFace: annsFace } = await ctx.newAssetFace({
+    assetId: annsPhoto.id,
+    personGroupId: annCarla.personGroupId,
+  });
+  await ctx.database
+    .updateTable('person')
+    .set({ faceAssetId: bobsFace.id, thumbnailPath: '/thumbs/ann-carla.jpeg' })
+    .where('ownerId', '=', ann.id)
+    .where('personGroupId', '=', annCarla.personGroupId)
+    .execute();
+  return { sut, ctx, ann, bob, annCarla, annsFace };
+};
+
 beforeAll(async () => {
   defaultDatabase = await getKyselyDB();
 });
@@ -421,6 +446,36 @@ describe(ClusterGroupService.name, () => {
           { id: faceB.id, personGroupId: movedB!.personGroupId },
         ]),
       );
+    });
+  });
+
+  describe('feature photos when leaving a shared cluster group', () => {
+    it("should replace the leaver's face and hand the old thumbnail over for removal", async () => {
+      const { sut, ctx, ann, bob, annCarla, annsFace } = await setupSharedFeatureFace();
+
+      await sut.leave(factory.auth({ user: bob }), ann.clusterGroupId);
+
+      const [person] = await getPeople(ctx, ann.id);
+      expect(person).toEqual(expect.objectContaining({ faceAssetId: annsFace.id, thumbnailPath: '' }));
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFaceResetAll', {
+        people: [
+          {
+            ownerId: ann.id,
+            personGroupId: annCarla.personGroupId,
+            faceAssetId: annsFace.id,
+            previousThumbnailPath: '/thumbs/ann-carla.jpeg',
+          },
+        ],
+      });
+    });
+
+    it('should finish moving the leaver even if the thumbnail follow-up fails', async () => {
+      const { sut, ctx, ann, bob } = await setupSharedFeatureFace();
+      ctx.getMock(EventRepository).emit.mockRejectedValue(new Error('EACCES'));
+
+      await expect(sut.leave(factory.auth({ user: bob }), ann.clusterGroupId)).rejects.toThrow('EACCES');
+
+      await expect(getClusterGroupId(ctx, bob.id)).resolves.not.toBe(ann.clusterGroupId);
     });
   });
 

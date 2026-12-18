@@ -427,4 +427,51 @@ describe(SyncEntityType.AssetFaceV3, () => {
       expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
     ]);
   });
+
+  it("should not sync another member's face from a locked photo", async () => {
+    const { auth, user, ctx } = await setup();
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id, visibility: AssetVisibility.Locked });
+    await ctx.newAssetFace({ assetId: asset.id });
+
+    await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
+  });
+
+  it('should still sync a face from an own locked photo to its owner', async () => {
+    const { auth, ctx } = await setup();
+    const { asset } = await ctx.newAsset({ ownerId: auth.user.id, visibility: AssetVisibility.Locked });
+    const { assetFace } = await ctx.newAssetFace({ assetId: asset.id });
+
+    const response = await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3]);
+    expect(response).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ id: assetFace.id }),
+        type: SyncEntityType.AssetFaceV3,
+      }),
+      expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
+    ]);
+  });
+
+  it('should send a delete to other members when a photo is moved into the locked folder', async () => {
+    const { auth, user, ctx } = await setup();
+    const personRepo = ctx.get(PersonRepository);
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id });
+    const { assetFace } = await ctx.newAssetFace({ assetId: asset.id });
+
+    const response = await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3]);
+    await ctx.syncAckAll(auth, response);
+
+    await ctx.database
+      .updateTable('asset')
+      .set({ visibility: AssetVisibility.Locked })
+      .where('id', '=', asset.id)
+      .execute();
+    await personRepo.deleteAllFacesForAssets([asset.id]);
+
+    expect(await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3])).toEqual([
+      { ack: expect.any(String), data: { assetFaceId: assetFace.id }, type: SyncEntityType.AssetFaceDeleteV1 },
+      expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
+    ]);
+  });
 });
