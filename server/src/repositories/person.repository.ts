@@ -918,15 +918,50 @@ export class PersonRepository {
       .execute();
   }
 
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
+    return this.featureFaceCandidates({ ownerId, personGroupId }).selectAll('asset_face').executeTakeFirst();
+  }
+
   @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  async replaceFeatureFacesOfOtherOwners(userId: string): Promise<void> {
+    await this.db
+      .updateTable('person')
+      .set((eb) => ({
+        faceAssetId: eb
+          .selectFrom('asset_face')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select('asset_face.id')
+          .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+          .whereRef('asset.ownerId', '=', 'person.ownerId')
+          .where('asset_face.deletedAt', 'is', null)
+          .where('asset_face.isVisible', 'is', true)
+          .where('asset.deletedAt', 'is', null)
+          .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked])
+          .limit(1),
+        thumbnailPath: '',
+      }))
+      .where('person.ownerId', '!=', userId)
+      .where('person.faceAssetId', 'in', (eb) =>
+        eb
+          .selectFrom('asset_face')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select('asset_face.id')
+          .where('asset.ownerId', '=', userId),
+      )
+      .execute();
+  }
+
+  private featureFaceCandidates({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
-      .selectAll('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
-      .executeTakeFirst();
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked]);
   }
 
   @GenerateSql()
