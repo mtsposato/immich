@@ -427,4 +427,35 @@ describe(SyncEntityType.AssetFaceV3, () => {
       expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
     ]);
   });
+
+  it('should not sync an asset face on a locked asset of another user in the same cluster group', async () => {
+    const { auth, user, ctx } = await setup();
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id, visibility: AssetVisibility.Locked });
+    const { person } = await ctx.newPerson({ ownerId: user2.id });
+    await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+
+    await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
+  });
+
+  it('should sync a delete when another member locks an asset whose face was already synced', async () => {
+    const { auth, user, ctx } = await setup();
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id });
+    const { person } = await ctx.newPerson({ ownerId: user2.id });
+    const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+    await ctx.syncAckAll(auth, await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3]));
+
+    await ctx.database
+      .updateTable('asset')
+      .set({ visibility: AssetVisibility.Locked })
+      .where('id', '=', asset.id)
+      .execute();
+    await ctx.get(PersonRepository).deleteFacesForAssets([asset.id]);
+
+    expect(await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3])).toEqual([
+      { ack: expect.any(String), data: { assetFaceId: assetFace.id }, type: SyncEntityType.AssetFaceDeleteV1 },
+      expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
+    ]);
+  });
 });

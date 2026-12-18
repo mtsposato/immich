@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,6 +41,7 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -54,6 +55,7 @@ import { ImmichFileResponse } from 'src/utils/file.js';
 import { isHttpException } from 'src/utils/logger.js';
 import { mimeTypes } from 'src/utils/mime-types.js';
 import { batched, findOrFail, hasSomeDefined, isFacialRecognitionEnabled } from 'src/utils/misc.js';
+import { replaceFeatureFaces } from 'src/utils/person.util.js';
 import { Point, transformPoints } from 'src/utils/transform.js';
 
 const personKey = ({ ownerId, personGroupId }: PersonId) => `${ownerId}/${personGroupId}`;
@@ -178,6 +180,36 @@ export class PersonService extends BaseService {
     }
 
     await this.jobRepository.queueAll(jobs);
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetLockAll({ assetIds }: ArgOf<'AssetLockAll'>) {
+    const people = await this.personRepository.getWithUnsuitableFeatureFace({ assetIds });
+    await this.personRepository.deleteFacesForAssets(assetIds);
+    await this.replaceFeatureFaces(people);
+  }
+
+  @OnEvent({ name: 'AssetUnlockAll' })
+  async onAssetUnlockAll({ assetIds }: ArgOf<'AssetUnlockAll'>) {
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    await this.jobRepository.queueAll(assetIds.map((id) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetTrashAll({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    const people = await this.personRepository.getWithUnsuitableFeatureFace({ assetIds });
+    await this.replaceFeatureFaces(people);
+  }
+
+  private replaceFeatureFaces(people: (PersonId & { thumbnailPath: string })[]) {
+    return replaceFeatureFaces(
+      { job: this.jobRepository, person: this.personRepository, storage: this.storageRepository },
+      people,
+    );
   }
 
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
@@ -582,6 +614,11 @@ export class PersonService extends BaseService {
         return JobStatus.Skipped;
       }
 
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} because its asset is locked`);
+        return JobStatus.Skipped;
+      }
+
       if (!face.faceSearch?.embedding) {
         this.logger.warn(`Face ${id} does not have an embedding`);
         return JobStatus.Failed;
@@ -789,6 +826,10 @@ export class PersonService extends BaseService {
 
     if (!asset) {
       throw new NotFoundException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked) {
+      throw new BadRequestException('Cannot add a face to a locked asset');
     }
 
     const edits = asset.edits || [];

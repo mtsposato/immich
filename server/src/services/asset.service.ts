@@ -102,6 +102,9 @@ export class AssetService extends BaseService {
 
     const wroteMetadata = await this.updateExif({ id, description, dateTimeOriginal, latitude, longitude, rating });
 
+    const previous = rest.visibility === undefined ? undefined : await this.findOrFail(id);
+    const wasLocked = previous?.visibility === AssetVisibility.Locked;
+
     const asset = await this.assetRepository.update({ id, ...rest });
 
     if (previousMotion && asset) {
@@ -114,6 +117,14 @@ export class AssetService extends BaseService {
 
     if (!asset) {
       throw new BadRequestException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked && !wasLocked) {
+      await this.eventRepository.emit('AssetLockAll', { assetIds: [id], userId: auth.user.id });
+    }
+
+    if (asset.visibility !== AssetVisibility.Locked && wasLocked) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: [id], userId: auth.user.id });
     }
 
     if (!wroteMetadata) {
@@ -168,12 +179,23 @@ export class AssetService extends BaseService {
       shouldWriteSidecar = true;
     }
 
+    const previousAssets =
+      visibility === undefined || visibility === AssetVisibility.Locked ? [] : await this.assetRepository.getByIds(ids);
+    const unlockedIds = previousAssets
+      .filter((asset) => asset.visibility === AssetVisibility.Locked)
+      .map((asset) => asset.id);
+
     if (Object.keys(assetDto).length > 0) {
       await this.assetRepository.updateAll(ids, assetDto);
     }
 
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
+      await this.eventRepository.emit('AssetLockAll', { assetIds: ids, userId: auth.user.id });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: unlockedIds, userId: auth.user.id });
     }
 
     if (shouldWriteSidecar) {

@@ -9,8 +9,8 @@ import {
 import { UserResponseDto, mapUser } from 'src/dtos/user.dto.js';
 import { JobName, Permission } from 'src/enum.js';
 import { BaseService } from 'src/services/base.service.js';
-import type { JobItem } from 'src/types.js';
 import { findOrFail } from 'src/utils/misc.js';
+import { replaceFeatureFaces } from 'src/utils/person.util.js';
 
 @Injectable()
 export class ClusterGroupService extends BaseService {
@@ -64,7 +64,7 @@ export class ClusterGroupService extends BaseService {
     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
 
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
-    await this.replaceFeatureFacesOwnedBy(auth.user.id);
+    await this.replaceFeatureFacesSharedAcross(auth.user.id);
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
     await this.clusterGroupRepository.deleteRequest(request.id);
   }
@@ -96,26 +96,15 @@ export class ClusterGroupService extends BaseService {
 
     const clusterGroup = await this.clusterGroupRepository.create();
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
-    await this.replaceFeatureFacesOwnedBy(auth.user.id);
+    await this.replaceFeatureFacesSharedAcross(auth.user.id);
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
   }
 
-  private async replaceFeatureFacesOwnedBy(userId: string) {
-    const people = await this.personRepository.clearFeatureFacesFromOtherOwners(userId);
-
-    const jobs: JobItem[] = [];
-    for (const { ownerId, personGroupId } of people) {
-      const face = await this.personRepository.getRandomFace({ ownerId, personGroupId });
-      if (!face) {
-        continue;
-      }
-
-      await this.personRepository.update({ ownerId, personGroupId, faceAssetId: face.id });
-      jobs.push({ name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } });
-    }
-
-    if (jobs.length > 0) {
-      await this.jobRepository.queueAll(jobs);
-    }
+  private async replaceFeatureFacesSharedAcross(userId: string) {
+    const people = await this.personRepository.getWithUnsuitableFeatureFace({ userId });
+    await replaceFeatureFaces(
+      { job: this.jobRepository, person: this.personRepository, storage: this.storageRepository },
+      people,
+    );
   }
 }

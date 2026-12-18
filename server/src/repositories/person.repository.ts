@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type UnsuitableFeatureFaceOptions = { userId?: string; assetIds?: string[] };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -318,6 +320,7 @@ export class PersonRepository {
       )
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '!=', sql.lit(AssetVisibility.Locked))
       .stream();
   }
 
@@ -576,6 +579,9 @@ export class PersonRepository {
       .where('person.ownerId', '=', ownerId)
       .where('person.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
+      .whereRef('asset_face.ownerId', '=', 'person.ownerId')
+      .where('asset_face.assetVisibility', '!=', sql.lit(AssetVisibility.Locked))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 
@@ -927,21 +933,31 @@ export class PersonRepository {
       .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
-      .where('asset_face.assetVisibility', '=', AssetVisibility.Timeline)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
       .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  clearFeatureFacesFromOtherOwners(faceOwnerId: string) {
+  @GenerateSql(
+    { params: [{ userId: DummyValue.UUID }] },
+    { name: 'byAssetIds', params: [{ assetIds: [DummyValue.UUID] }] },
+  )
+  getWithUnsuitableFeatureFace({ userId, assetIds }: UnsuitableFeatureFaceOptions) {
     return this.db
-      .updateTable('person')
-      .set({ faceAssetId: null, thumbnailPath: '' })
-      .where('person.ownerId', '!=', faceOwnerId)
-      .where('person.faceAssetId', 'in', (eb) =>
-        eb.selectFrom('asset_face').select('asset_face.id').where('asset_face.ownerId', '=', faceOwnerId),
+      .selectFrom('person')
+      .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+      .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+      .where((eb) =>
+        eb.or([
+          eb('asset_face.ownerId', '!=', eb.ref('person.ownerId')),
+          eb('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Locked)),
+          eb('asset_face.assetDeletedAt', 'is not', null),
+        ]),
       )
-      .returning(['person.ownerId', 'person.personGroupId'])
+      .$if(!!userId, (qb) =>
+        qb.where((eb) => eb.or([eb('person.ownerId', '=', userId!), eb('asset_face.ownerId', '=', userId!)])),
+      )
+      .$if(!!assetIds, (qb) => qb.where('asset_face.assetId', '=', anyUuid(assetIds!)))
       .execute();
   }
 
@@ -962,6 +978,18 @@ export class PersonRepository {
   @GenerateSql({ params: [DummyValue.UUID] })
   async deleteAssetFace(id: string): Promise<void> {
     await this.db.deleteFrom('asset_face').where('asset_face.id', '=', id).execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  async deleteFacesForAssets(assetIds: string[]): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await trx.deleteFrom('asset_face').where('asset_face.assetId', '=', anyUuid(assetIds)).execute();
+      await trx
+        .updateTable('asset_job_status')
+        .set({ facesRecognizedAt: null })
+        .where('asset_job_status.assetId', '=', anyUuid(assetIds))
+        .execute();
+    });
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })

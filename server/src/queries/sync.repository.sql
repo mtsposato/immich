@@ -609,6 +609,10 @@ where
     where
       "user"."id" = $3
   )
+  and (
+    "asset"."ownerId" = $4
+    or "asset"."visibility" != 'locked'
+  )
 order by
   "asset_face"."updateId" asc
 

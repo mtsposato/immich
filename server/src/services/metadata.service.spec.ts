@@ -1536,6 +1536,22 @@ describe(MetadataService.name, () => {
       ]);
     });
 
+    it('should skip importing metadata faces for a locked asset', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const person = PersonFactory.create();
+
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.systemMetadata.get.mockResolvedValue({ metadata: { faces: { import: true } } });
+      mockReadTags(makeFaceTags({ Name: person.name }));
+
+      await sut.handleMetadataExtraction({ id: asset.id });
+
+      expect(mocks.person.getDistinctNames).not.toHaveBeenCalled();
+      expect(mocks.person.createAll).not.toHaveBeenCalled();
+      expect(mocks.person.refreshFaces).not.toHaveBeenCalled();
+      expect(mocks.person.updateAll).not.toHaveBeenCalled();
+    });
+
     it('should assign metadata face tags to existing persons', async () => {
       const asset = AssetFactory.create();
       const person = PersonFactory.create();

@@ -1,9 +1,12 @@
 import { Kysely } from 'kysely';
+import { JobName } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { ClusterGroupRepository } from 'src/repositories/cluster-group.repository.js';
 import { EventRepository } from 'src/repositories/event.repository.js';
+import { JobRepository } from 'src/repositories/job.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { PersonRepository } from 'src/repositories/person.repository.js';
+import { StorageRepository } from 'src/repositories/storage.repository.js';
 import { UserRepository } from 'src/repositories/user.repository.js';
 import { DB } from 'src/schema/index.js';
 import { ClusterGroupService } from 'src/services/cluster-group.service.js';
@@ -25,6 +28,28 @@ const setup = (db?: Kysely<DB>) => {
   return ctx;
 };
 
+const setupWithFiles = () => {
+  const result = newMediumService(ClusterGroupService, {
+    database: defaultDatabase,
+    real: [AccessRepository, ClusterGroupRepository, PersonRepository, UserRepository],
+    mock: [LoggingRepository, EventRepository, JobRepository, StorageRepository],
+  });
+  result.ctx.getMock(EventRepository).emit.mockResolvedValue();
+  result.ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+  result.ctx.getMock(StorageRepository).unlink.mockResolvedValue();
+  return result;
+};
+
+const getFeatureFace = async (ctx: ReturnType<typeof setup>['ctx'], ownerId: string, personGroupId: string) => {
+  const { faceAssetId, thumbnailPath } = await ctx.database
+    .selectFrom('person')
+    .select(['person.faceAssetId', 'person.thumbnailPath'])
+    .where('person.ownerId', '=', ownerId)
+    .where('person.personGroupId', '=', personGroupId)
+    .executeTakeFirstOrThrow();
+  return { faceAssetId, thumbnailPath };
+};
+
 const getClusterGroupId = async (ctx: ReturnType<typeof setup>['ctx'], userId: string) => {
   const { clusterGroupId } = await ctx.database
     .selectFrom('user')
@@ -37,6 +62,26 @@ const getClusterGroupId = async (ctx: ReturnType<typeof setup>['ctx'], userId: s
 
 const getPeople = (ctx: ReturnType<typeof setup>['ctx'], ownerId: string) =>
   ctx.database.selectFrom('person').selectAll('person').where('person.ownerId', '=', ownerId).execute();
+
+const shareAPerson = async (ctx: ReturnType<typeof setup>['ctx']) => {
+  const { user: ann } = await ctx.newUser();
+  const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+  const { person: annPerson } = await ctx.newPerson({ ownerId: ann.id, thumbnailPath: '/thumbs/ann.jpg' });
+  const personGroupId = annPerson.personGroupId;
+  await ctx.newPerson({ ownerId: bob.id, personGroupId, thumbnailPath: '/thumbs/bob.jpg' });
+  const { asset: annPhoto } = await ctx.newAsset({ ownerId: ann.id });
+  const { asset: bobPhoto } = await ctx.newAsset({ ownerId: bob.id });
+  const { assetFace: annFace } = await ctx.newAssetFace({ assetId: annPhoto.id, personGroupId });
+  const { assetFace: bobFace } = await ctx.newAssetFace({ assetId: bobPhoto.id, personGroupId });
+  const setFeatureFace = (ownerId: string, faceAssetId: string) =>
+    ctx.database
+      .updateTable('person')
+      .set({ faceAssetId })
+      .where('ownerId', '=', ownerId)
+      .where('personGroupId', '=', personGroupId)
+      .execute();
+  return { ann, bob, personGroupId, annFace, bobFace, setFeatureFace };
+};
 
 beforeAll(async () => {
   defaultDatabase = await getKyselyDB();
@@ -470,6 +515,61 @@ describe(ClusterGroupService.name, () => {
         'Not found or no clusterGroupRequest.delete access',
       );
       await expect(sut.getRequests(factory.auth({ user: invitee }))).resolves.toEqual([request]);
+    });
+  });
+
+  describe('feature photos across members', () => {
+    it("should replace a remaining member's feature photo taken from the leaver's photo", async () => {
+      const { sut, ctx } = setupWithFiles();
+      const { ann, bob, personGroupId, annFace, bobFace, setFeatureFace } = await shareAPerson(ctx);
+      await setFeatureFace(ann.id, bobFace.id);
+      await setFeatureFace(bob.id, bobFace.id);
+
+      await sut.leave(factory.auth({ user: bob }), ann.clusterGroupId);
+
+      await expect(getFeatureFace(ctx, ann.id, personGroupId)).resolves.toEqual({
+        faceAssetId: annFace.id,
+        thumbnailPath: '',
+      });
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/ann.jpg');
+      expect(ctx.getMock(StorageRepository).unlink).not.toHaveBeenCalledWith('/thumbs/bob.jpg');
+      expect(ctx.getMock(JobRepository).queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId: ann.id, personGroupId } },
+      ]);
+    });
+
+    it("should replace the leaver's feature photo taken from a remaining member's photo", async () => {
+      const { sut, ctx } = setupWithFiles();
+      const { ann, bob, annFace, setFeatureFace } = await shareAPerson(ctx);
+      await setFeatureFace(ann.id, annFace.id);
+      await setFeatureFace(bob.id, annFace.id);
+
+      await sut.leave(factory.auth({ user: bob }), ann.clusterGroupId);
+
+      const [bobPerson] = await getPeople(ctx, bob.id);
+      expect(bobPerson.faceAssetId).not.toBe(annFace.id);
+      expect(bobPerson.thumbnailPath).toBe('');
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/bob.jpg');
+      const [annPerson] = await getPeople(ctx, ann.id);
+      expect(annPerson).toEqual(expect.objectContaining({ faceAssetId: annFace.id, thumbnailPath: '/thumbs/ann.jpg' }));
+    });
+
+    it("should replace an old member's feature photo taken from the photo of a user joining another group", async () => {
+      const { sut, ctx } = setupWithFiles();
+      const { ann, bob, personGroupId, annFace, bobFace, setFeatureFace } = await shareAPerson(ctx);
+      await setFeatureFace(ann.id, bobFace.id);
+      const { user: carl } = await ctx.newUser();
+      const { value: request } = await sut.createRequest(factory.auth({ user: carl }), carl.clusterGroupId, {
+        userId: bob.id,
+      });
+
+      await sut.acceptRequest(factory.auth({ user: bob }), request.id);
+
+      await expect(getFeatureFace(ctx, ann.id, personGroupId)).resolves.toEqual({
+        faceAssetId: annFace.id,
+        thumbnailPath: '',
+      });
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/ann.jpg');
     });
   });
 });
