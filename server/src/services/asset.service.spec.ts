@@ -400,6 +400,42 @@ describe(AssetService.name, () => {
       });
     });
 
+    it('should emit a lock event when assets are moved to the locked folder', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetLockAll', {
+        assetIds: ['asset-1', 'asset-2'],
+        userId: auth.user.id,
+      });
+      expect(mocks.asset.getLockedIds).not.toHaveBeenCalled();
+    });
+
+    it('should emit an unlock event only for assets that were locked', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+      mocks.asset.getLockedIds.mockResolvedValue(['asset-2']);
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Timeline });
+
+      expect(mocks.asset.getLockedIds).toHaveBeenCalledWith(['asset-1', 'asset-2']);
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetUnlockAll', { assetIds: ['asset-2'], userId: auth.user.id });
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetLockAll', expect.anything());
+    });
+
+    it('should not emit lock events when the visibility is not updated', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.updateAll(auth, { ids: ['asset-1'], isFavorite: true });
+
+      expect(mocks.asset.getLockedIds).not.toHaveBeenCalled();
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetLockAll', expect.anything());
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetUnlockAll', expect.anything());
+    });
+
     it('should emit a websocket event if a sidecar write is not necessary', async () => {
       const auth = AuthFactory.create();
       const asset1 = AssetFactory.from().owner(auth.user).build();

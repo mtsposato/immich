@@ -276,18 +276,19 @@ with
           "user"."clusterGroupId" = $2
       )
       and "asset"."deletedAt" is null
+      and "asset"."visibility" != $3
       and "asset_face"."deletedAt" is null
     order by
       "distance"
     limit
-      $3
+      $4
   )
 select
   *
 from
   "cte"
 where
-  "cte"."distance" <= $4
+  "cte"."distance" <= $5
 rollback
 
 -- SearchRepository.searchPlaces

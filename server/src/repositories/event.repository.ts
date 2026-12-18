@@ -59,6 +59,8 @@ type EventMap = {
   AssetTrashAll: [{ assetIds: string[]; userId: string }];
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];
+  AssetLockAll: [{ assetIds: string[]; userId: string }];
+  AssetUnlockAll: [{ assetIds: string[]; userId: string }];
 
   /** a worker receives a job and emits this event to run it */
   JobRun: [QueueName, JobItem];
@@ -77,6 +79,9 @@ type EventMap = {
 
   // queue events
   QueueStart: [QueueStartEvent];
+
+  // person events
+  PersonFeaturePhotoReset: [{ people: Array<{ ownerId: string; personGroupId: string; thumbnailPath: string }> }];
 
   // session events
   SessionDelete: [{ sessionId: string }];

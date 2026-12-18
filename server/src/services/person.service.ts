@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,8 +41,9 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import { PersonId, PersonThumbnail } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -170,6 +171,8 @@ export class PersonService extends BaseService {
       const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
 
       if (!assetFace) {
+        const resetPeople = await this.personRepository.resetFeaturePhoto({ ownerId, personGroupId });
+        await this.removeThumbnailFiles(resetPeople);
         continue;
       }
 
@@ -178,6 +181,43 @@ export class PersonService extends BaseService {
     }
 
     await this.jobRepository.queueAll(jobs);
+  }
+
+  @OnEvent({ name: 'PersonFeaturePhotoReset' })
+  async onPersonFeaturePhotoReset({ people }: ArgOf<'PersonFeaturePhotoReset'>) {
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetLockAll({ assetIds }: ArgOf<'AssetLockAll'>) {
+    const resetPeople = await this.personRepository.resetFeaturePhotosOfAssets(assetIds);
+    await this.personRepository.deleteFacesOfAssets(assetIds);
+    await this.replaceFeaturePhotos(resetPeople);
+  }
+
+  @OnEvent({ name: 'AssetUnlockAll' })
+  async onAssetUnlockAll({ assetIds }: ArgOf<'AssetUnlockAll'>) {
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    const assets = await this.assetJobRepository.getUnanalysedForDetectFaces(assetIds);
+    await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  private async replaceFeaturePhotos(people: PersonThumbnail[]) {
+    if (people.length === 0) {
+      return;
+    }
+
+    await this.removeThumbnailFiles(people);
+    await this.createNewFeaturePhoto(people);
+  }
+
+  private async removeThumbnailFiles(people: PersonThumbnail[]) {
+    const thumbnailPaths = people.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
+    await Promise.all(thumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
   }
 
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
@@ -589,6 +629,11 @@ export class PersonService extends BaseService {
 
       if (face.personGroupId) {
         this.logger.debug(`Face ${id} already has a person assigned`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked || face.assetDeletedAt) {
+        this.logger.debug(`Skipping face ${id} of a locked or trashed asset`);
         return JobStatus.Skipped;
       }
 

@@ -165,6 +165,15 @@ group by
 order by
   ("localDateTime" at time zone 'UTC')::date desc
 
+-- AssetRepository.getLockedIds
+select
+  "asset"."id"
+from
+  "asset"
+where
+  "asset"."id" = any ($1::uuid[])
+  and "asset"."visibility" = $2
+
 -- AssetRepository.getByIds
 select
   "asset".*

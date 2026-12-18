@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { DateTime } from 'luxon';
 import { AssetEditAction, MirrorAxis } from 'src/dtos/editing.dto.js';
 import { AssetFaceCreateDto, PersonSearchDto, PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, JobName } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, JobName } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
@@ -23,7 +23,7 @@ import { UserRepository } from 'src/repositories/user.repository.js';
 import { DB } from 'src/schema/index.js';
 import { PersonService } from 'src/services/person.service.js';
 import { newMediumService } from 'test/medium.factory.js';
-import { factory, newUuid } from 'test/small.factory.js';
+import { factory, newEmbedding, newUuid } from 'test/small.factory.js';
 import { getKyselyDB } from 'test/utils.js';
 
 let defaultDatabase: Kysely<DB>;
@@ -48,6 +48,31 @@ const setup = (db?: Kysely<DB>) => {
     mock: [JobRepository, LoggingRepository, StorageRepository, MachineLearningRepository],
   });
 };
+
+const setupForFeaturePhotoReset = () => {
+  const result = setup();
+  result.ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+  result.ctx.getMock(StorageRepository).unlink.mockResolvedValue();
+  return result;
+};
+
+type Context = ReturnType<typeof setup>['ctx'];
+
+const newFace = async (ctx: Context, assetId: string, personGroupId: string) => {
+  const { assetFace } = await ctx.newAssetFace({ assetId, personGroupId });
+  await ctx.database.insertInto('face_search').values({ faceId: assetFace.id, embedding: newEmbedding() }).execute();
+  return assetFace;
+};
+
+const getPerson = (ctx: Context, { ownerId, personGroupId }: { ownerId: string; personGroupId: string }) =>
+  ctx.database
+    .selectFrom('person')
+    .select(['faceAssetId', 'thumbnailPath'])
+    .where('ownerId', '=', ownerId)
+    .where('personGroupId', '=', personGroupId)
+    .executeTakeFirstOrThrow();
+
+const queuedJobs = (ctx: Context) => ctx.getMock(JobRepository).queueAll.mock.calls.flatMap(([jobs]) => jobs);
 
 beforeAll(async () => {
   defaultDatabase = await getKyselyDB();
@@ -1530,6 +1555,181 @@ describe(PersonService.name, () => {
       await expect(sut.getUsersForPeople(otherAuth, {})).resolves.toEqual([
         expect.objectContaining({ personId: person.personGroupId, sharedWithId: sharedWith.id }),
       ]);
+    });
+  });
+
+  describe('feature photo reset', () => {
+    describe('when assets are moved to the Locked Folder', () => {
+      it('deletes their faces and embeddings and marks them for face detection again', async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { person } = await ctx.newPerson({ ownerId: user.id });
+        const { asset } = await ctx.newAsset({ ownerId: user.id });
+        await ctx.newJobStatus({ assetId: asset.id });
+        const face = await newFace(ctx, asset.id, person.personGroupId);
+        await ctx.database
+          .updateTable('asset')
+          .set({ visibility: AssetVisibility.Locked })
+          .where('id', '=', asset.id)
+          .execute();
+
+        await sut.onAssetLockAll({
+          assetIds: [asset.id],
+          userId: user.id,
+        });
+
+        await expect(
+          ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', asset.id).execute(),
+        ).resolves.toEqual([]);
+        await expect(
+          ctx.database.selectFrom('face_search').select('faceId').where('faceId', '=', face.id).execute(),
+        ).resolves.toEqual([]);
+        await expect(
+          ctx.database
+            .selectFrom('asset_job_status')
+            .select('facesRecognizedAt')
+            .where('assetId', '=', asset.id)
+            .executeTakeFirstOrThrow(),
+        ).resolves.toEqual({ facesRecognizedAt: null });
+      });
+
+      it('replaces a feature photo cut from a locked asset and removes the old thumbnail file', async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbs/person.jpeg' });
+        const { asset: lockedAsset } = await ctx.newAsset({ ownerId: user.id });
+        const { asset: visibleAsset } = await ctx.newAsset({ ownerId: user.id });
+        const lockedFace = await newFace(ctx, lockedAsset.id, person.personGroupId);
+        const visibleFace = await newFace(ctx, visibleAsset.id, person.personGroupId);
+        await ctx.database
+          .updateTable('person')
+          .set({ faceAssetId: lockedFace.id })
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+        await ctx.database
+          .updateTable('asset')
+          .set({ visibility: AssetVisibility.Locked })
+          .where('id', '=', lockedAsset.id)
+          .execute();
+
+        await sut.onAssetLockAll({
+          assetIds: [lockedAsset.id],
+          userId: user.id,
+        });
+
+        await expect(getPerson(ctx, person)).resolves.toEqual({ faceAssetId: visibleFace.id, thumbnailPath: '' });
+        expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/person.jpeg');
+        expect(queuedJobs(ctx)).toContainEqual({
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: user.id, personGroupId: person.personGroupId },
+        });
+      });
+
+      it('leaves the person without a feature photo when no other face is eligible', async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbs/person.jpeg' });
+        const { asset } = await ctx.newAsset({ ownerId: user.id });
+        const face = await newFace(ctx, asset.id, person.personGroupId);
+        await ctx.database
+          .updateTable('person')
+          .set({ faceAssetId: face.id })
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+        await ctx.database
+          .updateTable('asset')
+          .set({ visibility: AssetVisibility.Locked })
+          .where('id', '=', asset.id)
+          .execute();
+
+        await sut.onAssetLockAll({
+          assetIds: [asset.id],
+          userId: user.id,
+        });
+
+        await expect(getPerson(ctx, person)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+        expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/person.jpeg');
+      });
+    });
+
+    describe('when assets leave the Locked Folder', () => {
+      it('queues face detection for assets whose faces were removed', async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { asset } = await ctx.newAsset({ ownerId: user.id });
+        await ctx.newAssetFile({ assetId: asset.id, type: AssetFileType.Preview, path: '/preview.jpg' });
+        await ctx.newJobStatus({ assetId: asset.id });
+        await ctx.database
+          .updateTable('asset_job_status')
+          .set({ facesRecognizedAt: null })
+          .where('assetId', '=', asset.id)
+          .execute();
+
+        await sut.onAssetUnlockAll({
+          assetIds: [asset.id],
+          userId: user.id,
+        });
+
+        expect(queuedJobs(ctx)).toEqual([{ name: JobName.AssetDetectFaces, data: { id: asset.id } }]);
+      });
+
+      it('does not queue face detection for unlocked assets that were already analysed', async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { asset } = await ctx.newAsset({ ownerId: user.id });
+        await ctx.newAssetFile({ assetId: asset.id, type: AssetFileType.Preview, path: '/preview.jpg' });
+        await ctx.newJobStatus({ assetId: asset.id });
+
+        await sut.onAssetUnlockAll({
+          assetIds: [asset.id],
+          userId: user.id,
+        });
+
+        expect(queuedJobs(ctx)).toEqual([]);
+      });
+    });
+
+    describe('when feature photos were reset because a member left a cluster group', () => {
+      it("picks a new feature photo from the owner's own photos and removes the old thumbnail file", async () => {
+        const { sut, ctx } = setupForFeaturePhotoReset();
+        const { user: ann } = await ctx.newUser();
+        const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+        const { person } = await ctx.newPerson({ ownerId: ann.id, thumbnailPath: '' });
+        await ctx.newPerson({ ownerId: bob.id, personGroupId: person.personGroupId });
+        const { asset: bobsAsset } = await ctx.newAsset({ ownerId: bob.id });
+        const { asset: annsAsset } = await ctx.newAsset({ ownerId: ann.id });
+        await newFace(ctx, bobsAsset.id, person.personGroupId);
+        const annsFace = await newFace(ctx, annsAsset.id, person.personGroupId);
+
+        await sut.onPersonFeaturePhotoReset({
+          people: [{ ownerId: ann.id, personGroupId: person.personGroupId, thumbnailPath: '/thumbs/ann.jpeg' }],
+        });
+
+        await expect(getPerson(ctx, person)).resolves.toEqual({ faceAssetId: annsFace.id, thumbnailPath: '' });
+        expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/ann.jpeg');
+      });
+    });
+
+    describe('thumbnail generation data', () => {
+      it('is not returned for a feature photo cut from a locked asset', async () => {
+        const { ctx } = setupForFeaturePhotoReset();
+        const { user } = await ctx.newUser();
+        const { person } = await ctx.newPerson({ ownerId: user.id });
+        const { asset } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
+        const face = await newFace(ctx, asset.id, person.personGroupId);
+        await ctx.database
+          .updateTable('person')
+          .set({ faceAssetId: face.id })
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+
+        await expect(
+          ctx.get(PersonRepository).getDataForThumbnailGenerationJob({
+            ownerId: user.id,
+            personGroupId: person.personGroupId,
+          }),
+        ).resolves.toBeUndefined();
+      });
     });
   });
 });

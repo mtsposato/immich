@@ -767,6 +767,7 @@ select
   "asset_face"."id",
   "asset_face"."personGroupId",
   "asset_face"."sourceType",
+  "asset_face"."assetDeletedAt",
   (
     select
       to_json(obj)
@@ -834,6 +835,8 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset_face"."assetVisibility" != $3
+  and "asset_face"."assetDeletedAt" is null
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1105,16 +1108,26 @@ update "person"
 set
   "faceAssetId" = $1,
   "thumbnailPath" = $2
+from
+  "person" as "previous"
 where
-  "person"."ownerId" != $3
-  and "person"."faceAssetId" in (
-    select
-      "asset_face"."id"
-    from
-      "asset_face"
-    where
-      "asset_face"."ownerId" = $4
+  "previous"."ownerId" = "person"."ownerId"
+  and "previous"."personGroupId" = "person"."personGroupId"
+  and (
+    "person"."ownerId" != $3
+    and "person"."faceAssetId" in (
+      select
+        "asset_face"."id"
+      from
+        "asset_face"
+      where
+        "asset_face"."ownerId" = $4
+    )
   )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1390,10 +1403,66 @@ from
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."ownerId" = $2
-  and "asset_face"."deletedAt" is null
-  and "asset_face"."isVisible" is true
-  and "asset_face"."assetVisibility" = 'timeline'
-  and "asset_face"."assetDeletedAt" is null
+  and (
+    "asset_face"."deletedAt" is null
+    and "asset_face"."isVisible" is true
+    and "asset_face"."assetVisibility" in ($3, $4)
+    and "asset_face"."assetDeletedAt" is null
+  )
+
+-- PersonRepository.resetFeaturePhoto
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  "person" as "previous"
+where
+  "previous"."ownerId" = "person"."ownerId"
+  and "previous"."personGroupId" = "person"."personGroupId"
+  and (
+    "person"."ownerId" = $3
+    and "person"."personGroupId" = $4
+  )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.resetFeaturePhotosOfAssets
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  "person" as "previous"
+where
+  "previous"."ownerId" = "person"."ownerId"
+  and "previous"."personGroupId" = "person"."personGroupId"
+  and "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+    where
+      "asset_face"."assetId" = any ($3::uuid[])
+  )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.deleteFacesOfAssets
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetId" = any ($1::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" = any ($2::uuid[])
+commit
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1430,6 +1499,7 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."visibility" != $4
 
 -- PersonRepository.getForMergePerson
 select

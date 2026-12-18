@@ -102,6 +102,7 @@ export class AssetService extends BaseService {
 
     const wroteMetadata = await this.updateExif({ id, description, dateTimeOriginal, latitude, longitude, rating });
 
+    const unlockedIds = await this.getIdsToUnlock([id], rest.visibility);
     const asset = await this.assetRepository.update({ id, ...rest });
 
     if (previousMotion && asset) {
@@ -115,6 +116,12 @@ export class AssetService extends BaseService {
     if (!asset) {
       throw new BadRequestException('Asset not found');
     }
+
+    await this.emitLockChanges({
+      userId: auth.user.id,
+      lockedIds: rest.visibility === AssetVisibility.Locked ? [id] : [],
+      unlockedIds,
+    });
 
     if (!wroteMetadata) {
       this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
@@ -168,6 +175,7 @@ export class AssetService extends BaseService {
       shouldWriteSidecar = true;
     }
 
+    const unlockedIds = await this.getIdsToUnlock(ids, visibility);
     if (Object.keys(assetDto).length > 0) {
       await this.assetRepository.updateAll(ids, assetDto);
     }
@@ -176,6 +184,12 @@ export class AssetService extends BaseService {
       await this.albumRepository.removeAssetsFromAll(ids);
     }
 
+    await this.emitLockChanges({
+      userId: auth.user.id,
+      lockedIds: visibility === AssetVisibility.Locked ? ids : [],
+      unlockedIds,
+    });
+
     if (shouldWriteSidecar) {
       await this.jobRepository.queueAll(ids.map((id) => ({ name: JobName.SidecarWrite, data: { id } })));
     } else {
@@ -183,6 +197,32 @@ export class AssetService extends BaseService {
       for (const asset of assets) {
         this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
       }
+    }
+  }
+
+  private getIdsToUnlock(ids: string[], visibility?: AssetVisibility): Promise<string[]> {
+    if (visibility === undefined || visibility === AssetVisibility.Locked) {
+      return Promise.resolve([]);
+    }
+
+    return this.assetRepository.getLockedIds(ids);
+  }
+
+  private async emitLockChanges({
+    userId,
+    lockedIds,
+    unlockedIds,
+  }: {
+    userId: string;
+    lockedIds: string[];
+    unlockedIds: string[];
+  }) {
+    if (lockedIds.length > 0) {
+      await this.eventRepository.emit('AssetLockAll', { assetIds: lockedIds, userId });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: unlockedIds, userId });
     }
   }
 

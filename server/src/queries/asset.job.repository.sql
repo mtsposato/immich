@@ -968,6 +968,27 @@ where
 order by
   "asset"."fileCreatedAt" desc
 
+-- AssetJobRepository.getUnanalysedForDetectFaces
+select
+  "asset"."id"
+from
+  "asset"
+  inner join "asset_job_status" as "job_status" on "assetId" = "asset"."id"
+where
+  "asset"."visibility" != $1
+  and "asset"."deletedAt" is null
+  and exists (
+    select
+    from
+      "asset_file"
+    where
+      "assetId" = "asset"."id"
+      and "asset_file"."type" = $2
+  )
+  and "asset"."visibility" != $3
+  and "job_status"."facesRecognizedAt" is null
+  and "asset"."id" = any ($4::uuid[])
+
 -- AssetJobRepository.streamForOcrJob
 select
   "asset"."id"
