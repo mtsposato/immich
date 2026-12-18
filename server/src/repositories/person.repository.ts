@@ -934,9 +934,10 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })
-  async resetFeatureFacesFromOtherOwner(formerOwnerId: string): Promise<void> {
-    await this.db
+  resetFeatureFacesFromOtherOwner(formerOwnerId: string) {
+    return this.db
       .updateTable('person')
+      .from('person as previous')
       .set((eb) => ({
         thumbnailPath: '',
         faceAssetId: eb
@@ -951,6 +952,8 @@ export class PersonRepository {
           .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
           .limit(1),
       }))
+      .whereRef('previous.ownerId', '=', 'person.ownerId')
+      .whereRef('previous.personGroupId', '=', 'person.personGroupId')
       .where('person.ownerId', '!=', formerOwnerId)
       .where('person.faceAssetId', 'in', (eb) =>
         eb
@@ -959,6 +962,12 @@ export class PersonRepository {
           .select('asset_face.id')
           .where('asset.ownerId', '=', formerOwnerId),
       )
+      .returning([
+        'person.ownerId',
+        'person.personGroupId',
+        'person.faceAssetId',
+        'previous.thumbnailPath as previousThumbnailPath',
+      ])
       .execute();
   }
 
@@ -1035,6 +1044,7 @@ export class PersonRepository {
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .innerJoin('asset', (join) => join.onRef('asset.id', '=', 'asset_face.assetId').on('asset.isOffline', '=', false))
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
       .executeTakeFirst();
   }
 

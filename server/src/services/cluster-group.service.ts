@@ -92,9 +92,14 @@ export class ClusterGroupService extends BaseService {
       throw new BadRequestException('Cannot leave a cluster group without any other members');
     }
 
+    const resetPeople = await this.personRepository.resetFeatureFacesFromOtherOwner(auth.user.id);
+
     const clusterGroup = await this.clusterGroupRepository.create();
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
-    await this.personRepository.resetFeatureFacesFromOtherOwner(auth.user.id);
+
+    if (resetPeople.length > 0) {
+      await this.eventRepository.emit('PersonFeatureFacesReset', { people: resetPeople });
+    }
   }
 }

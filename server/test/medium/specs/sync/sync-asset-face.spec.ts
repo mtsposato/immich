@@ -301,6 +301,32 @@ describe(SyncEntityType.AssetFaceV3, () => {
     await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
   });
 
+  it('should not sync an asset face of a locked asset belonging to another user in the same cluster group', async () => {
+    const { auth, user, ctx } = await setup();
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id, visibility: AssetVisibility.Locked });
+    const { person } = await ctx.newPerson({ ownerId: user2.id });
+    await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+
+    await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
+  });
+
+  it('should sync an asset face of the own locked asset', async () => {
+    const { auth, ctx } = await setup();
+    const { asset } = await ctx.newAsset({ ownerId: auth.user.id, visibility: AssetVisibility.Locked });
+    const { person } = await ctx.newPerson({ ownerId: auth.user.id });
+    const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+
+    const response = await ctx.syncStream(auth, [SyncRequestType.AssetFacesV3]);
+    expect(response).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({ id: assetFace.id }),
+        type: SyncEntityType.AssetFaceV3,
+      }),
+      expect.objectContaining({ type: SyncEntityType.SyncCompleteV1 }),
+    ]);
+  });
+
   it('should detect and sync an updated asset face for another user in the same cluster group', async () => {
     const { auth, user, ctx } = await setup();
     const personRepo = ctx.get(PersonRepository);

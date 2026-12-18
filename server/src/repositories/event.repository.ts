@@ -44,6 +44,18 @@ type EventMap = {
   // cluster group events
   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
 
+  // person events
+  PersonFeatureFacesReset: [
+    {
+      people: Array<{
+        ownerId: string;
+        personGroupId: string;
+        faceAssetId: string | null;
+        previousThumbnailPath: string;
+      }>;
+    },
+  ];
+
   // asset events
   AssetCreate: [{ asset: Pick<Asset, 'id' | 'ownerId'>; file?: UploadFile }];
   AssetTag: [{ assetId: string; userId: string }];

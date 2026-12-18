@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,6 +41,7 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -158,6 +159,22 @@ export class PersonService extends BaseService {
     const assetDimensions = getDimensions(asset);
 
     return faces.map((face) => mapFaces(face, asset.edits, assetDimensions));
+  }
+
+  @OnEvent({ name: 'PersonFeatureFacesReset' })
+  async onPersonFeatureFacesReset({ people }: ArgOf<'PersonFeatureFacesReset'>) {
+    const jobs: JobItem[] = [];
+    for (const { ownerId, personGroupId, faceAssetId, previousThumbnailPath } of people) {
+      if (previousThumbnailPath) {
+        await this.storageRepository.unlink(previousThumbnailPath);
+      }
+
+      if (faceAssetId) {
+        jobs.push({ name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } });
+      }
+    }
+
+    await this.jobRepository.queueAll(jobs);
   }
 
   async createNewFeaturePhoto(changeFeaturePhoto: PersonId[]) {
@@ -578,6 +595,10 @@ export class PersonService extends BaseService {
 
       if (face.sourceType !== SourceType.MachineLearning) {
         this.logger.warn(`Skipping face ${id} due to source ${face.sourceType}`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
         return JobStatus.Skipped;
       }
 

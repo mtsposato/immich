@@ -1402,8 +1402,12 @@ set
     limit
       $4
   )
+from
+  "person" as "previous"
 where
-  "person"."ownerId" != $5
+  "previous"."ownerId" = "person"."ownerId"
+  and "previous"."personGroupId" = "person"."personGroupId"
+  and "person"."ownerId" != $5
   and "person"."faceAssetId" in (
     select
       "asset_face"."id"
@@ -1413,6 +1417,11 @@ where
     where
       "asset"."ownerId" = $6
   )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."faceAssetId",
+  "previous"."thumbnailPath" as "previousThumbnailPath"
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1449,6 +1458,7 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."visibility" in ($4, $5)
 
 -- PersonRepository.getForMergePerson
 select
