@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -727,6 +730,38 @@ describe(PersonService.name, () => {
           data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
         },
       ]);
+    });
+  });
+
+  describe('onFeaturePhotoReset', () => {
+    it('should delete the stale thumbnail and pick a new feature photo', async () => {
+      const person = PersonFactory.create();
+      const face = AssetFaceFactory.create({ personGroupId: person.personGroupId });
+      const { ownerId, personGroupId } = person;
+
+      mocks.person.getRandomFace.mockResolvedValue(face);
+      mocks.person.update.mockResolvedValue(person);
+
+      await sut.onFeaturePhotoReset({ people: [{ ownerId, personGroupId, thumbnailPath: '/thumbs/person.jpeg' }] });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/person.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+      expect(mocks.person.update).toHaveBeenCalledWith({ ownerId, personGroupId, faceAssetId: face.id });
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } },
+      ]);
+    });
+
+    it('should leave the person without a feature photo when the owner has no face to use', async () => {
+      const { ownerId, personGroupId } = PersonFactory.create();
+
+      mocks.person.getRandomFace.mockResolvedValue(void 0);
+
+      await sut.onFeaturePhotoReset({ people: [{ ownerId, personGroupId, thumbnailPath: '' }] });
+
+      expect(mocks.storage.unlink).not.toHaveBeenCalled();
+      expect(mocks.person.update).not.toHaveBeenCalled();
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([]);
     });
   });
 

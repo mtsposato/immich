@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type PersonThumbnail = PersonId & { thumbnailPath: string };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -705,8 +707,8 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<PersonThumbnail[]> {
+    return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -760,7 +762,7 @@ export class PersonRepository {
         .execute();
 
       if (mapping.length === 0) {
-        return;
+        return [];
       }
 
       const oldIds = mapping.map(({ oldId }) => oldId);
@@ -793,6 +795,23 @@ export class PersonRepository {
               .where('asset.ownerId', '=', userId),
           ),
         )
+        .execute();
+
+      return trx
+        .with('stale', (db) =>
+          db
+            .selectFrom('person')
+            .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+            .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+            .where('person.personGroupId', '=', anyUuid([...oldIds, ...newIds]))
+            .whereRef('asset_face.personGroupId', '!=', 'person.personGroupId'),
+        )
+        .updateTable('person')
+        .from('stale')
+        .set({ faceAssetId: null, thumbnailPath: '' })
+        .whereRef('person.ownerId', '=', 'stale.ownerId')
+        .whereRef('person.personGroupId', '=', 'stale.personGroupId')
+        .returning(['stale.ownerId', 'stale.personGroupId', 'stale.thumbnailPath'])
         .execute();
     });
   }
@@ -918,14 +937,18 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)])
       .executeTakeFirst();
   }
 

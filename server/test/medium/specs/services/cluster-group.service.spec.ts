@@ -422,6 +422,66 @@ describe(ClusterGroupService.name, () => {
         ]),
       );
     });
+
+    it('should reset feature photos that show a face from the other side once a user leaves', async () => {
+      const { sut, ctx } = setup();
+      const { user: user1 } = await ctx.newUser();
+      const { user: user2 } = await ctx.newUser({ clusterGroupId: user1.clusterGroupId });
+
+      const { person: shared } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/user1.jpeg' });
+      await ctx.newPerson({
+        ownerId: user2.id,
+        personGroupId: shared.personGroupId,
+        name: 'Shared',
+        thumbnailPath: '/thumbs/user2.jpeg',
+      });
+      const { person: own } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/own.jpeg' });
+      await ctx.newPerson({ ownerId: user2.id, personGroupId: own.personGroupId });
+
+      const { asset: asset1 } = await ctx.newAsset({ ownerId: user1.id });
+      const { asset: asset2 } = await ctx.newAsset({ ownerId: user2.id });
+      const { assetFace: face1 } = await ctx.newAssetFace({ assetId: asset1.id, personGroupId: shared.personGroupId });
+      const { assetFace: face2 } = await ctx.newAssetFace({ assetId: asset2.id, personGroupId: shared.personGroupId });
+      const { assetFace: ownFace } = await ctx.newAssetFace({ assetId: asset1.id, personGroupId: own.personGroupId });
+
+      const setFeatureFace = (ownerId: string, personGroupId: string, faceAssetId: string) =>
+        ctx.database
+          .updateTable('person')
+          .set({ faceAssetId })
+          .where('ownerId', '=', ownerId)
+          .where('personGroupId', '=', personGroupId)
+          .execute();
+      await setFeatureFace(user1.id, shared.personGroupId, face2.id);
+      await setFeatureFace(user2.id, shared.personGroupId, face1.id);
+      await setFeatureFace(user1.id, own.personGroupId, ownFace.id);
+
+      await sut.leave(factory.auth({ user: user2 }), user1.clusterGroupId);
+
+      const user1People = await getPeople(ctx, user1.id);
+      expect(user1People).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ personGroupId: shared.personGroupId, faceAssetId: null, thumbnailPath: '' }),
+          expect.objectContaining({
+            personGroupId: own.personGroupId,
+            faceAssetId: ownFace.id,
+            thumbnailPath: '/thumbs/own.jpeg',
+          }),
+        ]),
+      );
+
+      const user2People = await getPeople(ctx, user2.id);
+      const movedShared = user2People.find(({ name }) => name === 'Shared');
+      expect(movedShared).toEqual(expect.objectContaining({ faceAssetId: null, thumbnailPath: '' }));
+
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeaturePhotoReset', {
+        people: expect.arrayContaining([
+          { ownerId: user1.id, personGroupId: shared.personGroupId, thumbnailPath: '/thumbs/user1.jpeg' },
+          { ownerId: user2.id, personGroupId: movedShared!.personGroupId, thumbnailPath: '/thumbs/user2.jpeg' },
+        ]),
+      });
+      const [, { people }] = ctx.getMock(EventRepository).emit.mock.calls.at(-1) as [string, { people: unknown[] }];
+      expect(people).toHaveLength(2);
+    });
   });
 
   describe('deleteRequest', () => {
