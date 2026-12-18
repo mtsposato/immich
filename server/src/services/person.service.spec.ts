@@ -1406,6 +1406,18 @@ describe(PersonService.name, () => {
       expect(mocks.person.create).not.toHaveBeenCalled();
     });
 
+    it('should skip faces of locked assets', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const face = AssetFaceFactory.from({ assetId: asset.id }).build();
+      mocks.person.getFaceForFacialRecognitionJob.mockResolvedValue(getForFacialRecognitionJob(face, asset));
+
+      expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Skipped);
+
+      expect(mocks.search.searchFaces).not.toHaveBeenCalled();
+      expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
+      expect(mocks.person.create).not.toHaveBeenCalled();
+    });
+
     it('should skip if face already has an assigned person', async () => {
       const asset = AssetFactory.create();
       const face = AssetFaceFactory.from({ assetId: asset.id }).person().build();

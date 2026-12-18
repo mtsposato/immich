@@ -1373,10 +1373,46 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
-  "asset_face"."personGroupId" = $1
+  "asset"."ownerId" = $1
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" = $2
+  and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+
+-- PersonRepository.clearFeatureFacesOfOtherOwners
+with
+  "foreign_feature" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath" as "previousThumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset"."ownerId" != "person"."ownerId"
+      and (
+        "person"."ownerId" = $1
+        or "asset"."ownerId" = $2
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $3,
+  "thumbnailPath" = $4
+from
+  "foreign_feature"
+where
+  "person"."ownerId" = "foreign_feature"."ownerId"
+  and "person"."personGroupId" = "foreign_feature"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "foreign_feature"."previousThumbnailPath"
 
 -- PersonRepository.getLatestFaceDate
 select

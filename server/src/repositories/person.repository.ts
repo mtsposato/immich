@@ -926,7 +926,7 @@ export class PersonRepository {
       .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .where('asset.ownerId', '=', ownerId)
       .where('asset.deletedAt', 'is', null)
-      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
+      .where('asset.visibility', '=', AssetVisibility.Timeline)
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
@@ -934,17 +934,16 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })
-  clearFeatureFacesOfOtherOwners(clusterGroupId: string) {
+  clearFeatureFacesOfOtherOwners(userId: string) {
     return this.db
       .with('foreign_feature', (db) =>
         db
           .selectFrom('person')
-          .innerJoin('user', 'user.id', 'person.ownerId')
           .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
           .innerJoin('asset', 'asset.id', 'asset_face.assetId')
           .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath as previousThumbnailPath'])
-          .where('user.clusterGroupId', '=', clusterGroupId)
-          .whereRef('asset.ownerId', '!=', 'person.ownerId'),
+          .whereRef('asset.ownerId', '!=', 'person.ownerId')
+          .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset.ownerId', '=', userId)])),
       )
       .updateTable('person')
       .from('foreign_feature')

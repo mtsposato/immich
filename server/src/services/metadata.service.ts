@@ -914,11 +914,16 @@ export class MetadataService extends BaseService {
       id: string;
       ownerId: string;
       clusterGroupId: string;
+      visibility: AssetVisibility;
       faces: { id: string; sourceType: SourceType }[];
       originalPath: string;
     },
     tags: ImmichTags,
   ) {
+    if (asset.visibility === AssetVisibility.Locked) {
+      return;
+    }
+
     if (!tags.RegionInfo?.AppliedToDimensions || tags.RegionInfo.RegionList.length === 0) {
       return;
     }

@@ -451,6 +451,7 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
+
       //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
       this.logger.log(`ML workflow ended for asset ${id}`);
     }
