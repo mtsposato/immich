@@ -398,7 +398,7 @@ export class MetadataService extends BaseService {
       tasks.push(() => this.applyMotionPhotos(asset, exifTags, dates, stats));
     }
 
-    if (isFaceImportEnabled(metadata) && this.hasTaggedFaces(exifTags)) {
+    if (isFaceImportEnabled(metadata) && this.hasTaggedFaces(exifTags) && asset.visibility !== AssetVisibility.Locked) {
       tasks.push(() => this.applyTaggedFaces(asset, exifTags));
     }
 

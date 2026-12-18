@@ -8,7 +8,6 @@ import {
 } from 'src/dtos/cluster-group.dto.js';
 import { UserResponseDto, mapUser } from 'src/dtos/user.dto.js';
 import { JobName, Permission } from 'src/enum.js';
-import { StaleFeaturePhoto } from 'src/repositories/person.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import { findOrFail } from 'src/utils/misc.js';
 
@@ -68,7 +67,7 @@ export class ClusterGroupService extends BaseService {
       newClusterId: request.clusterGroupId,
     });
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
-    await this.removeThumbnails(staleFeaturePhotos);
+    await this.eventRepository.emit('PersonFeaturePhotosReset', { people: staleFeaturePhotos });
     await this.clusterGroupRepository.deleteRequest(request.id);
   }
 
@@ -103,11 +102,6 @@ export class ClusterGroupService extends BaseService {
       newClusterId: clusterGroup.id,
     });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
-    await this.removeThumbnails(staleFeaturePhotos);
-  }
-
-  private async removeThumbnails(people: StaleFeaturePhoto[]) {
-    const thumbnailPaths = people.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
-    await Promise.all(thumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
+    await this.eventRepository.emit('PersonFeaturePhotosReset', { people: staleFeaturePhotos });
   }
 }

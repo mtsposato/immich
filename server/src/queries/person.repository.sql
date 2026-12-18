@@ -834,6 +834,12 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset_face"."personGroupId" = "person"."personGroupId"
+  and "asset"."ownerId" = "person"."ownerId"
+  and (
+    "asset"."visibility" in ('archive', 'timeline')
+    and "asset"."deletedAt" is null
+  )
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1122,6 +1128,8 @@ where
       "person"."personGroupId" = "person_group"."id"
       and "person"."ownerId" != $3
   )
+returning
+  "person_group"."id"
 with
   "shared" as (
     select distinct
@@ -1161,6 +1169,60 @@ select
   "mapping"."newId"
 from
   "mapping"
+update "asset_face"
+set
+  "personGroupId" = $1
+where
+  "asset_face"."personGroupId" in (
+    select
+      "person_group"."id"
+    from
+      "person_group"
+    where
+      "person_group"."clusterGroupId" != $2
+  )
+  and exists (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."id" = "asset_face"."assetId"
+      and "asset"."ownerId" = $3
+  )
+with
+  "stale" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        "person"."ownerId" = $1
+        or "asset"."ownerId" = $2
+      )
+      and (
+        "asset"."ownerId" != "person"."ownerId"
+        or "asset_face"."personGroupId" is distinct from "person"."personGroupId"
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $3,
+  "thumbnailPath" = $4
+from
+  "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "stale"."ownerId",
+  "stale"."personGroupId",
+  "stale"."thumbnailPath"
 commit
 
 -- PersonRepository.createGroups
@@ -1379,8 +1441,61 @@ where
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
   and "asset"."ownerId" = $2
-  and "asset"."visibility" in ('archive', 'timeline')
-  and "asset"."deletedAt" is null
+  and (
+    "asset"."visibility" in ('archive', 'timeline')
+    and "asset"."deletedAt" is null
+  )
+
+-- PersonRepository.getFeaturePhotosOfAssets
+select
+  "person"."ownerId",
+  "person"."personGroupId"
+from
+  "person"
+  inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+where
+  "asset_face"."assetId" = any ($1::uuid[])
+
+-- PersonRepository.deleteFacesOfAssets
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetId" = any ($1::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" = any ($2::uuid[])
+commit
+
+-- PersonRepository.clearFeaturePhotos
+with
+  "stale" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+    where
+      (
+        "ownerId" = $1
+        and "personGroupId" = $2
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $3,
+  "thumbnailPath" = $4
+from
+  "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "stale"."ownerId",
+  "stale"."personGroupId",
+  "stale"."thumbnailPath"
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1417,6 +1532,11 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = $4
+  and (
+    "asset"."visibility" in ('archive', 'timeline')
+    and "asset"."deletedAt" is null
+  )
 
 -- PersonRepository.getForMergePerson
 select

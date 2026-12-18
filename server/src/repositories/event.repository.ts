@@ -9,6 +9,7 @@ import { SystemConfig } from 'src/dtos/config.dto.js';
 import { ImmichWorker, JobStatus, MetadataKey, QueueName, UserAvatarColor, UserStatus } from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
+import type { StaleFeaturePhoto } from 'src/repositories/person.repository.js';
 import type { JobItem, JobSource, UploadFile } from 'src/types.js';
 
 type EmitHandlers = Partial<{ [T in EmitEvent]: Array<EventItem<T>> }>;
@@ -44,6 +45,9 @@ type EventMap = {
   // cluster group events
   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
 
+  // person events
+  PersonFeaturePhotosReset: [{ people: StaleFeaturePhoto[] }];
+
   // asset events
   AssetCreate: [{ asset: Pick<Asset, 'id' | 'ownerId'>; file?: UploadFile }];
   AssetTag: [{ assetId: string; userId: string }];
@@ -57,6 +61,7 @@ type EventMap = {
 
   // asset bulk events
   AssetTrashAll: [{ assetIds: string[]; userId: string }];
+  AssetLockAll: [{ assetIds: string[]; userId: string }];
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];
 

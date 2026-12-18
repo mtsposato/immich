@@ -180,6 +180,12 @@ const withPerson = ({ viewingUserId }: WithPersonOptions) => {
     ).as('person');
 };
 
+const isFeaturePhotoCandidate = (eb: ExpressionBuilder<DB, 'asset'>) =>
+  eb.and([
+    eb('asset.visibility', 'in', [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)]),
+    eb('asset.deletedAt', 'is', null),
+  ]);
+
 const withFaceSearch = (eb: ExpressionBuilder<DB, 'asset_face'>) => {
   return jsonObjectFrom(
     eb.selectFrom('face_search').selectAll('face_search').whereRef('face_search.faceId', '=', 'asset_face.id'),
@@ -578,6 +584,9 @@ export class PersonRepository {
       .where('person.ownerId', '=', ownerId)
       .where('person.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
+      .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+      .whereRef('asset.ownerId', '=', 'person.ownerId')
+      .where(isFeaturePhotoCandidate)
       .executeTakeFirst();
   }
 
@@ -710,7 +719,7 @@ export class PersonRepository {
   reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<StaleFeaturePhoto[]> {
     return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
-      await trx
+      const movedGroups = await trx
         .updateTable('person_group')
         .set({ clusterGroupId: newClusterId })
         .where('person_group.id', 'in', (eb) =>
@@ -726,6 +735,7 @@ export class PersonRepository {
             ),
           ),
         )
+        .returning('person_group.id')
         .execute();
 
       // the rest is shared with someone else, so this user gets a group of their own for each
@@ -761,32 +771,49 @@ export class PersonRepository {
         .select(['mapping.oldId', 'mapping.newId'])
         .execute();
 
-      if (mapping.length === 0) {
-        return [];
+      if (mapping.length > 0) {
+        const oldIds = mapping.map(({ oldId }) => oldId);
+        const newIds = mapping.map(({ newId }) => newId);
+        const remapped = sql<{
+          oldId: string;
+          newId: string;
+        }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as(
+          'mapping',
+        );
+
+        await trx
+          .updateTable('person')
+          .from(remapped)
+          .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+          .whereRef('person.personGroupId', '=', 'mapping.oldId')
+          .where('person.ownerId', '=', userId)
+          .execute();
+
+        await trx
+          .updateTable('asset_face')
+          .from(remapped)
+          .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+          .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
+          .where(({ exists, selectFrom }) =>
+            exists(
+              selectFrom('asset')
+                .select('asset.id')
+                .whereRef('asset.id', '=', 'asset_face.assetId')
+                .where('asset.ownerId', '=', userId),
+            ),
+          )
+          .execute();
       }
-
-      const oldIds = mapping.map(({ oldId }) => oldId);
-      const newIds = mapping.map(({ newId }) => newId);
-      const remapped = sql<{
-        oldId: string;
-        newId: string;
-      }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as(
-        'mapping',
-      );
-
-      await trx
-        .updateTable('person')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('person.personGroupId', '=', 'mapping.oldId')
-        .where('person.ownerId', '=', userId)
-        .execute();
 
       await trx
         .updateTable('asset_face')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
+        .set({ personGroupId: null })
+        .where('asset_face.personGroupId', 'in', (eb) =>
+          eb
+            .selectFrom('person_group')
+            .select('person_group.id')
+            .where('person_group.clusterGroupId', '!=', newClusterId),
+        )
         .where(({ exists, selectFrom }) =>
           exists(
             selectFrom('asset')
@@ -797,14 +824,36 @@ export class PersonRepository {
         )
         .execute();
 
+      if (movedGroups.length > 0) {
+        await trx
+          .updateTable('asset_face')
+          .set({ personGroupId: null })
+          .where('asset_face.personGroupId', '=', anyUuid(movedGroups.map(({ id }) => id)))
+          .where(({ exists, selectFrom }) =>
+            exists(
+              selectFrom('asset')
+                .select('asset.id')
+                .whereRef('asset.id', '=', 'asset_face.assetId')
+                .where('asset.ownerId', '!=', userId),
+            ),
+          )
+          .execute();
+      }
+
       return trx
         .with('stale', (db) =>
           db
             .selectFrom('person')
             .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
             .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
-            .where('person.personGroupId', '=', anyUuid([...oldIds, ...newIds]))
-            .whereRef('asset_face.personGroupId', '!=', 'person.personGroupId'),
+            .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset.ownerId', '=', userId)]))
+            .where((eb) =>
+              eb.or([
+                eb('asset.ownerId', '!=', eb.ref('person.ownerId')),
+                eb('asset_face.personGroupId', 'is distinct from', eb.ref('person.personGroupId')),
+              ]),
+            ),
         )
         .updateTable('person')
         .from('stale')
@@ -947,9 +996,52 @@ export class PersonRepository {
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
       .where('asset.ownerId', '=', ownerId)
-      .where('asset.visibility', 'in', [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)])
-      .where('asset.deletedAt', 'is', null)
+      .where(isFeaturePhotoCandidate)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  getFeaturePhotosOfAssets(assetIds: string[]): Promise<PersonId[]> {
+    return this.db
+      .selectFrom('person')
+      .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+      .select(['person.ownerId', 'person.personGroupId'])
+      .where('asset_face.assetId', '=', anyUuid(assetIds))
+      .execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  async deleteFacesOfAssets(assetIds: string[]): Promise<void> {
+    await this.db.transaction().execute(async (trx) => {
+      await trx.deleteFrom('asset_face').where('asset_face.assetId', '=', anyUuid(assetIds)).execute();
+      await trx
+        .updateTable('asset_job_status')
+        .set({ facesRecognizedAt: null })
+        .where('asset_job_status.assetId', '=', anyUuid(assetIds))
+        .execute();
+    });
+  }
+
+  @GenerateSql({ params: [[{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }]] })
+  clearFeaturePhotos(people: PersonId[]): Promise<StaleFeaturePhoto[]> {
+    if (people.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.db
+      .with('stale', (db) =>
+        db
+          .selectFrom('person')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where((eb) => eb.or(people.map(({ ownerId, personGroupId }) => eb.and({ ownerId, personGroupId })))),
+      )
+      .updateTable('person')
+      .from('stale')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'stale.ownerId')
+      .whereRef('person.personGroupId', '=', 'stale.personGroupId')
+      .returning(['stale.ownerId', 'stale.personGroupId', 'stale.thumbnailPath'])
+      .execute();
   }
 
   @GenerateSql()
@@ -1016,8 +1108,8 @@ export class PersonRepository {
     });
   }
 
-  @GenerateSql({ params: [{ personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
-  getForFeatureFaceUpdate({ personGroupId, assetId }: { personGroupId: string; assetId: string }) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
+  getForFeatureFaceUpdate({ ownerId, personGroupId, assetId }: PersonId & { assetId: string }) {
     return this.db
       .selectFrom('asset_face')
       .select('asset_face.id')
@@ -1025,6 +1117,8 @@ export class PersonRepository {
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .innerJoin('asset', (join) => join.onRef('asset.id', '=', 'asset_face.assetId').on('asset.isOffline', '=', false))
+      .where('asset.ownerId', '=', ownerId)
+      .where(isFeaturePhotoCandidate)
       .executeTakeFirst();
   }
 

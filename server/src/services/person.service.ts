@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,8 +41,9 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import { PersonId, StaleFeaturePhoto } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -180,6 +181,50 @@ export class PersonService extends BaseService {
     await this.jobRepository.queueAll(jobs);
   }
 
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetsLock({ assetIds }: ArgOf<'AssetLockAll'>) {
+    const people = await this.personRepository.getFeaturePhotosOfAssets(assetIds);
+    await this.personRepository.deleteFacesOfAssets(assetIds);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetsTrash({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    const people = await this.personRepository.getFeaturePhotosOfAssets(assetIds);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetDeleteAll' })
+  async onAssetsDelete({ assetIds }: ArgOf<'AssetDeleteAll'>) {
+    const people = await this.personRepository.getFeaturePhotosOfAssets(assetIds);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'PersonFeaturePhotosReset' })
+  async onFeaturePhotosReset({ people }: ArgOf<'PersonFeaturePhotosReset'>) {
+    if (people.length === 0) {
+      return;
+    }
+
+    await this.removeThumbnailFiles(people);
+    await this.createNewFeaturePhoto(people);
+  }
+
+  private async replaceFeaturePhotos(people: PersonId[]) {
+    if (people.length === 0) {
+      return;
+    }
+
+    const cleared = await this.personRepository.clearFeaturePhotos(people);
+    await this.removeThumbnailFiles(cleared);
+    await this.createNewFeaturePhoto(cleared);
+  }
+
+  private async removeThumbnailFiles(people: StaleFeaturePhoto[]) {
+    const thumbnailPaths = people.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
+    await Promise.all(thumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
+  }
+
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
     await this.requirePersonAccess({
       auth,
@@ -263,7 +308,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -582,6 +631,11 @@ export class PersonService extends BaseService {
         return JobStatus.Skipped;
       }
 
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} of a locked asset`);
+        return JobStatus.Skipped;
+      }
+
       if (!face.faceSearch?.embedding) {
         this.logger.warn(`Face ${id} does not have an embedding`);
         return JobStatus.Failed;
@@ -789,6 +843,10 @@ export class PersonService extends BaseService {
 
     if (!asset) {
       throw new NotFoundException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked) {
+      throw new BadRequestException('Cannot add a face to a locked asset');
     }
 
     const edits = asset.edits || [];

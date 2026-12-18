@@ -1619,18 +1619,75 @@ describe(MediaService.name, () => {
     });
 
     it('should skip a person not found', async () => {
-      await sut.handleGeneratePersonThumbnail({ ownerId: 'owner-1', personGroupId: 'person-group-1' });
+      mocks.person.clearFeaturePhotos.mockResolvedValue([]);
+
+      await expect(
+        sut.handleGeneratePersonThumbnail({ ownerId: 'owner-1', personGroupId: 'person-group-1' }),
+      ).resolves.toBe(JobStatus.Skipped);
       expect(mocks.media.generateThumbnail).not.toHaveBeenCalled();
     });
 
     it('should skip a person without a face asset id', async () => {
       const person = PersonFactory.create({ faceAssetId: null });
+      mocks.person.clearFeaturePhotos.mockResolvedValue([]);
+
       await sut.handleGeneratePersonThumbnail({ ownerId: person.ownerId, personGroupId: person.personGroupId });
       expect(mocks.media.generateThumbnail).not.toHaveBeenCalled();
     });
 
     it('should skip a person with face not found', async () => {
+      mocks.person.clearFeaturePhotos.mockResolvedValue([]);
+
       await sut.handleGeneratePersonThumbnail({ ownerId: 'owner-1', personGroupId: 'person-group-1' });
+      expect(mocks.media.generateThumbnail).not.toHaveBeenCalled();
+    });
+
+    it('should pick an eligible face when the feature face is not eligible', async () => {
+      const person = PersonFactory.create();
+      const face = AssetFaceFactory.create({ personGroupId: person.personGroupId });
+      mocks.person.getDataForThumbnailGenerationJob
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(personThumbnailStub.newThumbnailMiddle);
+      mocks.person.getRandomFace.mockResolvedValue(face);
+      mocks.media.generateThumbnail.mockResolvedValue();
+      mocks.media.decodeImage.mockResolvedValue({
+        data: Buffer.from(''),
+        info: { width: 1000, height: 1000 } as OutputInfo,
+      });
+
+      await expect(
+        sut.handleGeneratePersonThumbnail({ ownerId: person.ownerId, personGroupId: person.personGroupId }),
+      ).resolves.toBe(JobStatus.Success);
+
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
+      expect(mocks.person.update).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+        faceAssetId: face.id,
+      });
+      expect(mocks.media.generateThumbnail).toHaveBeenCalled();
+      expect(mocks.person.clearFeaturePhotos).not.toHaveBeenCalled();
+    });
+
+    it('should clear the feature photo and delete its thumbnail when no eligible face exists', async () => {
+      const person = PersonFactory.create();
+      mocks.person.getDataForThumbnailGenerationJob.mockResolvedValue(undefined);
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+      mocks.person.clearFeaturePhotos.mockResolvedValue([
+        { ownerId: person.ownerId, personGroupId: person.personGroupId, thumbnailPath: '/thumbs/person.jpeg' },
+      ]);
+
+      await expect(
+        sut.handleGeneratePersonThumbnail({ ownerId: person.ownerId, personGroupId: person.personGroupId }),
+      ).resolves.toBe(JobStatus.Skipped);
+
+      expect(mocks.person.clearFeaturePhotos).toHaveBeenCalledWith([
+        { ownerId: person.ownerId, personGroupId: person.personGroupId },
+      ]);
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/person.jpeg');
       expect(mocks.media.generateThumbnail).not.toHaveBeenCalled();
     });
 

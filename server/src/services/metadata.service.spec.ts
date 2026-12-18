@@ -1493,6 +1493,22 @@ describe(MetadataService.name, () => {
       );
     });
 
+    it('should not import metadata faces of a locked asset', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const person = PersonFactory.create();
+
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.systemMetadata.get.mockResolvedValue({ metadata: { faces: { import: true } } });
+      mockReadTags(makeFaceTags({ Name: person.name }));
+
+      await sut.handleMetadataExtraction({ id: asset.id });
+
+      expect(mocks.person.getDistinctNames).not.toHaveBeenCalled();
+      expect(mocks.person.createAll).not.toHaveBeenCalled();
+      expect(mocks.person.refreshFaces).not.toHaveBeenCalled();
+      expect(mocks.person.updateAll).not.toHaveBeenCalled();
+    });
+
     it('should apply metadata face tags creating new people', async () => {
       const asset = AssetFactory.create();
       const person = PersonFactory.create();

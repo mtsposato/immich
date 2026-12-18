@@ -26,6 +26,7 @@ import {
 } from 'src/enum.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
+import { PersonId } from 'src/repositories/person.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import type {
   AudioStreamInfo,
@@ -400,10 +401,13 @@ export class MediaService extends BaseService {
     personGroupId,
   }: JobOf<JobName.PersonGenerateThumbnail>): Promise<JobStatus> {
     const { image } = await this.getConfig({ withCache: true });
-    const data = await this.personRepository.getDataForThumbnailGenerationJob({ ownerId, personGroupId });
+    const data = await this.getPersonThumbnailData({ ownerId, personGroupId });
     if (!data) {
-      this.logger.error(`Could not generate person thumbnail for ${personGroupId}: missing data`);
-      return JobStatus.Failed;
+      const cleared = await this.personRepository.clearFeaturePhotos([{ ownerId, personGroupId }]);
+      const thumbnailPaths = cleared.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
+      await Promise.all(thumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
+      this.logger.debug(`Could not generate person thumbnail for ${personGroupId}: no eligible face`);
+      return JobStatus.Skipped;
     }
 
     const { x1, y1, x2, y2, oldWidth, oldHeight, exifOrientation, previewPath, originalPath } = data;
@@ -457,6 +461,21 @@ export class MediaService extends BaseService {
     await this.personRepository.update({ ownerId, personGroupId, thumbnailPath });
 
     return JobStatus.Success;
+  }
+
+  private async getPersonThumbnailData(person: PersonId) {
+    const data = await this.personRepository.getDataForThumbnailGenerationJob(person);
+    if (data) {
+      return data;
+    }
+
+    const face = await this.personRepository.getRandomFace(person);
+    if (!face) {
+      return;
+    }
+
+    await this.personRepository.update({ ...person, faceAssetId: face.id });
+    return this.personRepository.getDataForThumbnailGenerationJob(person);
   }
 
   private getCrop(
