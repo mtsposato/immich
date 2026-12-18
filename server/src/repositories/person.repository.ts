@@ -24,6 +24,8 @@ import { anyUuid, dummy, inSharedAlbum, removeUndefinedKeys, withFilePath } from
 import { isLeapDayObserved } from 'src/utils/date.js';
 import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
 
+const FEATURE_FACE_VISIBILITIES = [AssetVisibility.Timeline, AssetVisibility.Archive];
+
 export interface PersonFilterOptions {
   sharedById?: string;
   sharedWithId?: string;
@@ -918,15 +920,56 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [DummyValue.UUID, DummyValue.UUID] })
+  getRandomFace(personGroupId: string, ownerId: string) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', FEATURE_FACE_VISIBILITIES)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  async resetForeignFeatureFaces(clusterGroupId: string): Promise<void> {
+    await this.db
+      .updateTable('person')
+      .set((eb) => ({
+        faceAssetId: eb
+          .selectFrom('asset_face')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select('asset_face.id')
+          .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+          .where('asset_face.deletedAt', 'is', null)
+          .where('asset_face.isVisible', 'is', true)
+          .whereRef('asset.ownerId', '=', 'person.ownerId')
+          .where('asset.deletedAt', 'is', null)
+          .where('asset.visibility', 'in', FEATURE_FACE_VISIBILITIES)
+          .limit(1),
+        thumbnailPath: '',
+      }))
+      .where('person.personGroupId', 'in', (eb) =>
+        eb
+          .selectFrom('person_group')
+          .select('person_group.id')
+          .where('person_group.clusterGroupId', '=', clusterGroupId),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('asset_face')
+            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+            .select('asset_face.id')
+            .whereRef('asset_face.id', '=', 'person.faceAssetId')
+            .whereRef('asset.ownerId', '!=', 'person.ownerId'),
+        ),
+      )
+      .execute();
   }
 
   @GenerateSql()

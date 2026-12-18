@@ -167,7 +167,7 @@ export class PersonService extends BaseService {
 
     const jobs: JobItem[] = [];
     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
+      const assetFace = await this.personRepository.getRandomFace(personGroupId, ownerId);
 
       if (!assetFace) {
         continue;
@@ -394,7 +394,7 @@ export class PersonService extends BaseService {
       return JobStatus.Failed;
     }
 
-    if (asset.visibility === AssetVisibility.Hidden) {
+    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
       return JobStatus.Skipped;
     }
 
@@ -443,7 +443,6 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
-
       //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
       this.logger.log(`ML workflow ended for asset ${id}`);
     }
