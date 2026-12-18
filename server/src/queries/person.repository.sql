@@ -834,6 +834,8 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" != $3
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1101,6 +1103,13 @@ returning
 
 -- PersonRepository.reassignCluster
 begin
+select
+  "user"."clusterGroupId"
+from
+  "user"
+where
+  "user"."id" = $1
+for update
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1161,6 +1170,39 @@ select
   "mapping"."newId"
 from
   "mapping"
+update "user"
+set
+  "clusterGroupId" = $1
+where
+  "user"."id" = $2
+select
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."thumbnailPath"
+from
+  "person"
+where
+  (
+    "person"."personGroupId" in (
+      select
+        "person_group"."id"
+      from
+        "person_group"
+      where
+        "person_group"."clusterGroupId" in ($1, $2)
+    )
+    and exists (
+      select
+        "asset_face"."id"
+      from
+        "asset_face"
+        inner join "asset" on "asset"."id" = "asset_face"."assetId"
+      where
+        "asset_face"."id" = "person"."faceAssetId"
+        and "asset"."ownerId" != "person"."ownerId"
+    )
+  )
+for update
 commit
 
 -- PersonRepository.createGroups
@@ -1382,45 +1424,33 @@ where
   and "asset"."deletedAt" is null
   and "asset"."visibility" in ($3, $4)
 
--- PersonRepository.resetForeignFeatureFaces
-update "person"
-set
-  "faceAssetId" = (
-    select
-      "asset_face"."id"
-    from
-      "asset_face"
-      inner join "asset" on "asset"."id" = "asset_face"."assetId"
-    where
-      "asset_face"."personGroupId" = "person"."personGroupId"
-      and "asset_face"."deletedAt" is null
-      and "asset_face"."isVisible" is true
-      and "asset"."ownerId" = "person"."ownerId"
-      and "asset"."deletedAt" is null
-      and "asset"."visibility" in ($1, $2)
-    limit
-      $3
-  ),
-  "thumbnailPath" = $4
+-- PersonRepository.removeFacesOfAssets
+begin
+select
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."thumbnailPath"
+from
+  "person"
 where
-  "person"."personGroupId" in (
-    select
-      "person_group"."id"
-    from
-      "person_group"
-    where
-      "person_group"."clusterGroupId" = $5
-  )
-  and exists (
+  "person"."faceAssetId" in (
     select
       "asset_face"."id"
     from
       "asset_face"
-      inner join "asset" on "asset"."id" = "asset_face"."assetId"
     where
-      "asset_face"."id" = "person"."faceAssetId"
-      and "asset"."ownerId" != "person"."ownerId"
+      "asset_face"."assetId" = any ($1::uuid[])
   )
+for update
+delete from "asset_face"
+where
+  "asset_face"."assetId" = any ($1::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" = any ($2::uuid[])
+commit
 
 -- PersonRepository.getLatestFaceDate
 select

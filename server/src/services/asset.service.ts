@@ -174,6 +174,10 @@ export class AssetService extends BaseService {
 
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
+      const resetPeople = await this.personRepository.removeFacesOfAssets(ids);
+      if (resetPeople.length > 0) {
+        await this.eventRepository.emit('PersonFeatureFacesReset', { people: resetPeople });
+      }
     }
 
     if (shouldWriteSidecar) {

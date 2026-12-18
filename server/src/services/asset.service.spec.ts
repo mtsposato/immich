@@ -15,6 +15,7 @@ import { AssetStats } from 'src/repositories/asset.repository.js';
 import { AssetService } from 'src/services/asset.service.js';
 import { AssetFactory } from 'test/factories/asset.factory.js';
 import { AuthFactory } from 'test/factories/auth.factory.js';
+import { PersonFactory } from 'test/factories/person.factory.js';
 import { authStub } from 'test/fixtures/auth.stub.js';
 import { getForAsset, getForAssetDeletion } from 'test/mappers.js';
 import { factory, newUuid } from 'test/small.factory.js';
@@ -429,6 +430,29 @@ describe(AssetService.name, () => {
         rating: undefined,
       });
       expect(mocks.asset.updateAll).not.toHaveBeenCalled();
+    });
+
+    it('should remove the faces of assets that are moved to the locked folder', async () => {
+      const person = PersonFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+      mocks.person.removeFacesOfAssets.mockResolvedValue([
+        { ownerId: person.ownerId, personGroupId: person.personGroupId, faceAssetId: null, previousThumbnailPath: '' },
+      ]);
+
+      await sut.updateAll(authStub.admin, { ids: ['asset-1'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.person.removeFacesOfAssets).toHaveBeenCalledWith(['asset-1']);
+      expect(mocks.event.emit).toHaveBeenCalledWith('PersonFeatureFacesReset', {
+        people: [expect.objectContaining({ personGroupId: person.personGroupId })],
+      });
+    });
+
+    it('should not remove faces when assets are not locked', async () => {
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.updateAll(authStub.admin, { ids: ['asset-1'], visibility: AssetVisibility.Archive });
+
+      expect(mocks.person.removeFacesOfAssets).not.toHaveBeenCalled();
     });
 
     it('should update Assets table if visibility field is provided', async () => {

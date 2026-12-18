@@ -1,7 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BulkIdErrorReason } from 'src/dtos/asset-ids.response.dto.js';
 import { PeopleUsersUpsertType, PersonUserRole, mapFaces, mapPerson } from 'src/dtos/person.dto.js';
-import { AssetFileType, CacheControl, JobName, JobStatus, SourceType, SystemMetadataKey } from 'src/enum.js';
+import {
+  AssetFileType,
+  AssetVisibility,
+  CacheControl,
+  JobName,
+  JobStatus,
+  SourceType,
+  SystemMetadataKey,
+} from 'src/enum.js';
 import { PersonService } from 'src/services/person.service.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
@@ -1093,6 +1101,40 @@ describe(PersonService.name, () => {
     });
   });
 
+  describe('onPersonFeatureFacesReset', () => {
+    it('should regenerate the thumbnail of people with a new feature face and delete the other old thumbnails', async () => {
+      const [withFace, withoutFace] = [PersonFactory.create(), PersonFactory.create()];
+
+      await sut.onPersonFeatureFacesReset({
+        people: [
+          {
+            ownerId: withFace.ownerId,
+            personGroupId: withFace.personGroupId,
+            faceAssetId: newUuid(),
+            previousThumbnailPath: '/thumbs/with-face.jpeg',
+          },
+          {
+            ownerId: withoutFace.ownerId,
+            personGroupId: withoutFace.personGroupId,
+            faceAssetId: null,
+            previousThumbnailPath: '/thumbs/without-face.jpeg',
+          },
+        ],
+      });
+
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: withFace.ownerId, personGroupId: withFace.personGroupId },
+        },
+      ]);
+      expect(mocks.job.queue).toHaveBeenCalledWith({
+        name: JobName.FileDelete,
+        data: { files: ['/thumbs/without-face.jpeg'] },
+      });
+    });
+  });
+
   describe('handleDetectFaces', () => {
     it('should skip if machine learning is disabled', async () => {
       mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
@@ -1100,6 +1142,16 @@ describe(PersonService.name, () => {
       await expect(sut.handleDetectFaces({ id: 'foo' })).resolves.toBe(JobStatus.Skipped);
       expect(mocks.asset.getByIds).not.toHaveBeenCalled();
       expect(mocks.systemMetadata.get).toHaveBeenCalled();
+    });
+
+    it.each([AssetVisibility.Locked, AssetVisibility.Hidden])('should skip %s assets', async (visibility) => {
+      const asset = AssetFactory.from({ visibility }).file({ type: AssetFileType.Preview }).exif().build();
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+
+      await expect(sut.handleDetectFaces({ id: asset.id })).resolves.toBe(JobStatus.Skipped);
+
+      expect(mocks.machineLearning.detectFaces).not.toHaveBeenCalled();
+      expect(mocks.person.refreshFaces).not.toHaveBeenCalled();
     });
 
     it('should skip when no resize path', async () => {

@@ -1428,6 +1428,18 @@ describe(MetadataService.name, () => {
       expect(mocks.person.getDistinctNames).not.toHaveBeenCalled();
     });
 
+    it('should skip importing metadata faces for locked assets', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.systemMetadata.get.mockResolvedValue({ metadata: { faces: { import: true } } });
+      mockReadTags(makeFaceTags({ Name: 'Person 1' }));
+
+      await sut.handleMetadataExtraction({ id: asset.id });
+
+      expect(mocks.person.getDistinctNames).not.toHaveBeenCalled();
+      expect(mocks.person.refreshFaces).not.toHaveBeenCalled();
+    });
+
     it('should skip importing metadata face for assets without tags.RegionInfo', async () => {
       const asset = AssetFactory.create();
       mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
