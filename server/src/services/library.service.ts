@@ -30,6 +30,7 @@ import {
 } from 'src/enum.js';
 import type { ArgOf } from 'src/repositories/event.repository.js';
 import { AssetSyncResult } from 'src/repositories/library.repository.js';
+import type { FeatureFaceReset } from 'src/repositories/person.repository.js';
 import { AssetTable } from 'src/schema/tables/asset.table.js';
 import { BaseService } from 'src/services/base.service.js';
 import type { JobOf } from 'src/types.js';
@@ -86,6 +87,12 @@ export class LibraryService extends BaseService {
     // Watch configuration changed, update accordingly
     this.watchLibraries = library.watch.enabled;
     await (this.watchLibraries ? this.watchAll() : this.unwatchAll());
+  }
+
+  private async resetFeatureFaces(people: FeatureFaceReset[]) {
+    if (people.length > 0) {
+      await this.eventRepository.emit('PersonFeatureFaceReset', { people });
+    }
   }
 
   private async watch(id: string): Promise<boolean> {
@@ -382,6 +389,7 @@ export class LibraryService extends BaseService {
     const libraryId = job.id;
 
     await this.assetRepository.updateByLibraryId(libraryId, { deletedAt: new Date() });
+    await this.resetFeatureFaces(await this.personRepository.resetFeatureFacesFromLibrary(libraryId));
 
     this.logger.debug(`Will delete all assets in library ${libraryId}`);
     let hasAssets = false;
@@ -558,6 +566,10 @@ export class LibraryService extends BaseService {
     }
 
     await Promise.all(promises);
+
+    if (assetIdsToOffline.length > 0) {
+      await this.resetFeatureFaces(await this.personRepository.resetFeatureFacesFromAssets(assetIdsToOffline));
+    }
 
     const remainingCount = assets.length - assetIdsToOffline.length - assetIdsToUpdate.length - assetIdsToOnline.length;
     const cumulativePercentage = ((100 * job.progressCounter) / job.totalAssets).toFixed(1);

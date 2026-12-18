@@ -1434,6 +1434,7 @@ where
   and "asset"."ownerId" = $2
   and "asset"."visibility" in ($3, $4)
   and "asset"."deletedAt" is null
+  and "asset"."isOffline" = $5
 
 -- PersonRepository.removeFacesFromAssets
 begin
@@ -1497,6 +1498,56 @@ returning
   "previous"."personGroupId",
   "previous"."thumbnailPath"
 
+-- PersonRepository.resetFeatureFacesFromLibrary
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset"."libraryId" = $3
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.resetThumbnailsWithoutFeatureFace
+update "person"
+set
+  "thumbnailPath" = $1
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+    where
+      "person"."faceAssetId" is null
+      and "person"."thumbnailPath" != $2
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
+
 -- PersonRepository.getThumbnailPathsInUse
 select
   "person"."thumbnailPath"
@@ -1512,9 +1563,35 @@ from
   "asset_job_status"
 
 -- PersonRepository.deleteAssetFace
+begin
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset_face"."id" = $3
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
 delete from "asset_face"
 where
   "asset_face"."id" = $1
+commit
 
 -- PersonRepository.softDeleteAssetFaces
 begin

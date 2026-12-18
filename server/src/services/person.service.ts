@@ -184,6 +184,10 @@ export class PersonService extends BaseService {
 
   @OnEvent({ name: 'PersonFeatureFaceReset' })
   async onPersonFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceReset'>) {
+    if (people.length === 0) {
+      return;
+    }
+
     await Promise.all(
       people
         .filter(({ thumbnailPath }) => thumbnailPath)
@@ -332,7 +336,9 @@ export class PersonService extends BaseService {
         assetId,
       });
       if (!face) {
-        throw new BadRequestException('Invalid assetId for feature face or asset is offline');
+        throw new BadRequestException(
+          'The feature face must come from your own photo that is online, not locked and not in the trash',
+        );
       }
 
       faceId = face.id;
@@ -414,6 +420,9 @@ export class PersonService extends BaseService {
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
+    const staleThumbnails = await this.personRepository.resetThumbnailsWithoutFeatureFace();
+    await this.onPersonFeatureFaceReset({ people: staleThumbnails });
+
     const personGroups = await this.personRepository.deleteEmptyGroups();
     const clusterGroups = await this.personRepository.deleteOrphanedClusterGroups();
 
@@ -430,7 +439,8 @@ export class PersonService extends BaseService {
     }
 
     if (force) {
-      await this.personRepository.deleteFaces({ sourceType: SourceType.MachineLearning });
+      const people = await this.personRepository.deleteFaces({ sourceType: SourceType.MachineLearning });
+      await this.onPersonFeatureFaceReset({ people });
       await this.handlePersonCleanup();
       await this.vacuum('asset_face', 'person', 'face_search');
     }
@@ -506,7 +516,12 @@ export class PersonService extends BaseService {
     const faceIdsToRemove = [...mlFaceIds];
 
     if (facesToAdd.length > 0 || faceIdsToRemove.length > 0 || embeddings.length > 0) {
-      const isWritten = await this.personRepository.refreshFaces(facesToAdd, faceIdsToRemove, embeddings);
+      const { isWritten, resetPeople } = await this.personRepository.refreshFaces(
+        facesToAdd,
+        faceIdsToRemove,
+        embeddings,
+      );
+      await this.onPersonFeatureFaceReset({ people: resetPeople });
       if (!isWritten) {
         return JobStatus.Skipped;
       }
@@ -928,7 +943,12 @@ export class PersonService extends BaseService {
   async deleteFace(auth: AuthDto, id: string, dto: AssetFaceDeleteDto): Promise<void> {
     await this.requireAccess({ auth, permission: Permission.FaceDelete, ids: [id] });
 
-    return dto.force ? this.personRepository.deleteAssetFace(id) : this.personRepository.softDeleteAssetFaces(id);
+    if (!dto.force) {
+      return this.personRepository.softDeleteAssetFaces(id);
+    }
+
+    const people = await this.personRepository.deleteAssetFace(id);
+    await this.onPersonFeatureFaceReset({ people });
   }
 
   async getUsersForPeople(auth: AuthDto, dto: PersonUsersSearchDto): Promise<PersonUsersResponseDto> {

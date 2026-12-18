@@ -87,7 +87,7 @@ describe(MetadataService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(MetadataService));
-    mocks.person.refreshFaces.mockResolvedValue(true);
+    mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
     mockReadTags();
 
@@ -1571,6 +1571,39 @@ describe(MetadataService.name, () => {
       );
       expect(mocks.person.updateAll).not.toHaveBeenCalled();
       expect(mocks.job.queueAll).not.toHaveBeenCalledWith();
+    });
+
+    it('should replace the feature photos of removed metadata faces', async () => {
+      const asset = AssetFactory.create();
+      const person = PersonFactory.create();
+      const people = [{ ownerId: person.ownerId, personGroupId: person.personGroupId, thumbnailPath: '/t.jpeg' }];
+
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.systemMetadata.get.mockResolvedValue({ metadata: { faces: { import: true } } });
+      mockReadTags(makeFaceTags({ Name: person.name }));
+      mocks.person.getDistinctNames.mockResolvedValue([{ personGroupId: person.personGroupId, name: person.name }]);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: people });
+
+      await sut.handleMetadataExtraction({ id: asset.id });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('PersonFeatureFaceReset', { people });
+    });
+
+    it('should not assign feature photos when the asset was locked during the import', async () => {
+      const asset = AssetFactory.create();
+
+      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+      mocks.systemMetadata.get.mockResolvedValue({ metadata: { faces: { import: true } } });
+      mockReadTags(makeFaceTags({ Name: 'Carla' }));
+      mocks.person.getDistinctNames.mockResolvedValue([]);
+      mocks.person.createGroups.mockResolvedValue([]);
+      mocks.person.createAll.mockResolvedValue([]);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: false, resetPeople: [] });
+
+      await sut.handleMetadataExtraction({ id: asset.id });
+
+      expect(mocks.person.refreshFaces).toHaveBeenCalled();
+      expect(mocks.person.updateAll).not.toHaveBeenCalled();
     });
 
     describe('handleFaceTagOrientation', () => {

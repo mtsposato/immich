@@ -1,6 +1,6 @@
 import { Kysely } from 'kysely';
 import { PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, AssetVisibility, UserMetadataKey } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, SourceType, UserMetadataKey } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { PersonUserRepository } from 'src/repositories/person-user.repository.js';
 import { PersonRepository, type PersonSearchOptions } from 'src/repositories/person.repository.js';
@@ -61,6 +61,30 @@ const otherPeopleOf = async (
     getAllForUser: listed?.otherPeople,
     getByGroupId: byGroupId?.otherPeople,
   };
+};
+
+const newPersonWithFeatureFace = async (ctx: ReturnType<typeof setup>['ctx']) => {
+  const { user } = await ctx.newUser();
+  const { asset } = await ctx.newAsset({ ownerId: user.id });
+  const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbnails/person.jpeg' });
+  const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+  await ctx.database
+    .updateTable('person')
+    .set({ faceAssetId: assetFace.id })
+    .where('personGroupId', '=', person.personGroupId)
+    .execute();
+  const expected = {
+    ownerId: user.id,
+    personGroupId: person.personGroupId,
+    thumbnailPath: '/thumbnails/person.jpeg',
+  };
+  const getPerson = () =>
+    ctx.database
+      .selectFrom('person')
+      .select(['faceAssetId', 'thumbnailPath'])
+      .where('personGroupId', '=', person.personGroupId)
+      .executeTakeFirstOrThrow();
+  return { asset, assetFace, expected, getPerson };
 };
 
 beforeAll(async () => {
@@ -492,7 +516,10 @@ describe(PersonRepository.name, () => {
       const { user } = await ctx.newUser();
       const { asset } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
 
-      await expect(sut.refreshFaces([{ id: newUuid(), assetId: asset.id }], [])).resolves.toBe(false);
+      await expect(sut.refreshFaces([{ id: newUuid(), assetId: asset.id }], [])).resolves.toEqual({
+        isWritten: false,
+        resetPeople: [],
+      });
 
       await expect(
         ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', asset.id).execute(),
@@ -505,9 +532,10 @@ describe(PersonRepository.name, () => {
       const { asset } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
       const { assetFace } = await ctx.newAssetFace({ assetId: asset.id });
 
-      await expect(sut.refreshFaces([], [], [{ faceId: assetFace.id, embedding: newEmbedding() }])).resolves.toBe(
-        false,
-      );
+      await expect(sut.refreshFaces([], [], [{ faceId: assetFace.id, embedding: newEmbedding() }])).resolves.toEqual({
+        isWritten: false,
+        resetPeople: [],
+      });
 
       await expect(
         ctx.database.selectFrom('face_search').select('faceId').where('faceId', '=', assetFace.id).execute(),
@@ -520,11 +548,84 @@ describe(PersonRepository.name, () => {
       const { asset } = await ctx.newAsset({ ownerId: user.id });
       const faceId = newUuid();
 
-      await expect(sut.refreshFaces([{ id: faceId, assetId: asset.id }], [])).resolves.toBe(true);
+      await expect(sut.refreshFaces([{ id: faceId, assetId: asset.id }], [])).resolves.toEqual({
+        isWritten: true,
+        resetPeople: [],
+      });
 
       await expect(
         ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', asset.id).execute(),
       ).resolves.toEqual([{ id: faceId }]);
+    });
+  });
+
+  describe('hard deleting faces', () => {
+    it('should reset the feature photo of a face removed by refreshFaces', async () => {
+      const { ctx, sut } = setup();
+      const { assetFace, expected, getPerson } = await newPersonWithFeatureFace(ctx);
+
+      await expect(sut.refreshFaces([], [assetFace.id])).resolves.toEqual({ isWritten: true, resetPeople: [expected] });
+
+      await expect(getPerson()).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+    });
+
+    it('should reset the feature photo of a face removed by deleteAssetFace', async () => {
+      const { ctx, sut } = setup();
+      const { assetFace, expected, getPerson } = await newPersonWithFeatureFace(ctx);
+
+      await expect(sut.deleteAssetFace(assetFace.id)).resolves.toEqual([expected]);
+
+      await expect(getPerson()).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+    });
+
+    it('should reset the feature photos of faces removed by deleteFaces', async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { expected, getPerson } = await newPersonWithFeatureFace(ctx);
+
+      await expect(sut.deleteFaces({ sourceType: SourceType.MachineLearning })).resolves.toEqual([expected]);
+
+      await expect(getPerson()).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+    });
+  });
+
+  describe('resetThumbnailsWithoutFeatureFace', () => {
+    it('should reset thumbnails of people without a feature face', async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user } = await ctx.newUser();
+      const { person: stale } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbnails/stale.jpeg' });
+      const { person: empty } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '' });
+
+      await expect(sut.resetThumbnailsWithoutFeatureFace()).resolves.toEqual([
+        { ownerId: user.id, personGroupId: stale.personGroupId, thumbnailPath: '/thumbnails/stale.jpeg' },
+      ]);
+
+      await expect(
+        ctx.database
+          .selectFrom('person')
+          .select(['personGroupId', 'thumbnailPath'])
+          .where('ownerId', '=', user.id)
+          .orderBy('personGroupId')
+          .execute(),
+      ).resolves.toEqual(
+        [
+          { personGroupId: stale.personGroupId, thumbnailPath: '' },
+          { personGroupId: empty.personGroupId, thumbnailPath: '' },
+        ].sort((a, b) => a.personGroupId.localeCompare(b.personGroupId)),
+      );
+    });
+  });
+
+  describe('getRandomFace', () => {
+    it('should ignore a face from an offline asset', async () => {
+      const { ctx, sut } = setup();
+      const { user } = await ctx.newUser();
+      const { asset } = await ctx.newAsset({ ownerId: user.id, isOffline: true });
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+      await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+
+      await expect(sut.getRandomFace({ ownerId: user.id, personGroupId: person.personGroupId })).resolves.toBe(
+        undefined,
+      );
     });
   });
 

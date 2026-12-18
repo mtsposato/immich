@@ -101,6 +101,8 @@ export type ReassignCluster = { userId: string; newClusterId: string };
 
 export type FeatureFaceReset = PersonId & { thumbnailPath: string };
 
+export type RefreshFacesResult = { isWritten: boolean; resetPeople: FeatureFaceReset[] };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -297,8 +299,12 @@ export class PersonRepository {
     return Number(result.numDeletedRows);
   }
 
-  async deleteFaces({ sourceType }: DeleteFacesOptions): Promise<void> {
-    await this.db.deleteFrom('asset_face').where('asset_face.sourceType', '=', sourceType).execute();
+  async deleteFaces({ sourceType }: DeleteFacesOptions): Promise<FeatureFaceReset[]> {
+    return this.db.transaction().execute(async (trx) => {
+      const people = await this.resetFeatureFaces(trx, (eb) => eb('asset_face.sourceType', '=', sourceType));
+      await trx.deleteFrom('asset_face').where('asset_face.sourceType', '=', sourceType).execute();
+      return people;
+    });
   }
 
   @GenerateSql({
@@ -824,7 +830,7 @@ export class PersonRepository {
     facesToAdd: (Insertable<AssetFaceTable> & { assetId: string })[],
     faceIdsToRemove: string[],
     embeddingsToAdd?: Insertable<FaceSearchTable>[],
-  ): Promise<boolean> {
+  ): Promise<RefreshFacesResult> {
     return this.db.transaction().execute(async (trx) => {
       const assetIds = [...new Set(facesToAdd.map(({ assetId }) => assetId))];
       const embeddingFaceIds = (embeddingsToAdd ?? []).map(({ faceId }) => faceId);
@@ -848,12 +854,16 @@ export class PersonRepository {
           .forShare()
           .execute();
         if (assets.some(({ visibility }) => visibility === AssetVisibility.Locked)) {
-          return false;
+          return { isWritten: false, resetPeople: [] };
         }
       }
 
+      const resetPeople =
+        faceIdsToRemove.length > 0
+          ? await this.resetFeatureFaces(trx, (eb) => eb('asset_face.id', '=', anyUuid(faceIdsToRemove)))
+          : [];
       await this.writeFaces(trx, facesToAdd, faceIdsToRemove, embeddingsToAdd);
-      return true;
+      return { isWritten: true, resetPeople };
     });
   }
 
@@ -981,6 +991,7 @@ export class PersonRepository {
       .where('asset.ownerId', '=', ownerId)
       .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
       .where('asset.deletedAt', 'is', null)
+      .where('asset.isOffline', '=', false)
       .executeTakeFirst();
   }
 
@@ -1013,6 +1024,30 @@ export class PersonRepository {
     }
 
     return this.resetFeatureFaces(this.db, (eb) => eb('asset_face.assetId', 'in', assetIds));
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  resetFeatureFacesFromLibrary(libraryId: string): Promise<FeatureFaceReset[]> {
+    return this.resetFeatureFaces(this.db, (eb) => eb('asset.libraryId', '=', libraryId));
+  }
+
+  @GenerateSql()
+  resetThumbnailsWithoutFeatureFace(): Promise<FeatureFaceReset[]> {
+    return this.db
+      .updateTable('person')
+      .from((eb) =>
+        eb
+          .selectFrom('person')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where('person.faceAssetId', 'is', null)
+          .where('person.thumbnailPath', '!=', '')
+          .as('previous'),
+      )
+      .set({ thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'previous.ownerId')
+      .whereRef('person.personGroupId', '=', 'previous.personGroupId')
+      .returning(['previous.ownerId', 'previous.personGroupId', 'previous.thumbnailPath'])
+      .execute();
   }
 
   @GenerateSql({ params: [[DummyValue.STRING]] })
@@ -1067,8 +1102,12 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })
-  async deleteAssetFace(id: string): Promise<void> {
-    await this.db.deleteFrom('asset_face').where('asset_face.id', '=', id).execute();
+  async deleteAssetFace(id: string): Promise<FeatureFaceReset[]> {
+    return this.db.transaction().execute(async (trx) => {
+      const people = await this.resetFeatureFaces(trx, (eb) => eb('asset_face.id', '=', id));
+      await trx.deleteFrom('asset_face').where('asset_face.id', '=', id).execute();
+      return people;
+    });
   }
 
   @GenerateSql({ params: [DummyValue.UUID] })

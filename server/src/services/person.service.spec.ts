@@ -43,6 +43,7 @@ describe(PersonService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(PersonService));
+    mocks.person.resetThumbnailsWithoutFeatureFace.mockResolvedValue([]);
   });
 
   it('should be defined', () => {
@@ -559,7 +560,7 @@ describe(PersonService.name, () => {
       mocks.person.getFacesByIds.mockResolvedValue([getForAssetFace(face)]);
       mocks.person.reassignFace.mockResolvedValue(1);
       mocks.person.getRandomFace.mockResolvedValue(AssetFaceFactory.create());
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
       mocks.person.reassignFace.mockResolvedValue(5);
       mocks.person.update.mockResolvedValue(person);
 
@@ -837,7 +838,38 @@ describe(PersonService.name, () => {
     });
   });
 
+  describe('deleteFace', () => {
+    it('should replace the feature photo of a force deleted face', async () => {
+      const auth = AuthFactory.create();
+      const { ownerId, personGroupId } = PersonFactory.create();
+      mocks.access.person.checkFaceOwnerAccess.mockResolvedValue(new Set(['face-1']));
+      mocks.person.deleteAssetFace.mockResolvedValue([{ ownerId, personGroupId, thumbnailPath: '/thumbnails/p.jpeg' }]);
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.deleteFace(auth, 'face-1', { force: true });
+
+      expect(mocks.person.deleteAssetFace).toHaveBeenCalledWith('face-1');
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/p.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+    });
+  });
+
   describe('handlePersonCleanup', () => {
+    it('should replace thumbnails of people that lost their feature face', async () => {
+      const { ownerId, personGroupId } = PersonFactory.create();
+      mocks.person.getAllWithoutFaces.mockResolvedValue([]);
+      mocks.person.delete.mockResolvedValue([]);
+      mocks.person.resetThumbnailsWithoutFeatureFace.mockResolvedValue([
+        { ownerId, personGroupId, thumbnailPath: '/thumbnails/stale.jpeg' },
+      ]);
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.handlePersonCleanup();
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/stale.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+    });
+
     it('should delete people without faces', async () => {
       const person = PersonFactory.create();
 
@@ -1007,6 +1039,7 @@ describe(PersonService.name, () => {
       mocks.assetJob.streamForDetectFacesJob.mockReturnValue(makeStream([asset]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
+      mocks.person.deleteFaces.mockResolvedValue([]);
 
       await sut.handleQueueDetectFaces({ force: true });
 
@@ -1056,7 +1089,7 @@ describe(PersonService.name, () => {
       mocks.assetJob.streamForDetectFacesJob.mockReturnValue(makeStream([asset]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
-      mocks.person.deleteFaces.mockResolvedValue();
+      mocks.person.deleteFaces.mockResolvedValue([]);
 
       await sut.handleQueueDetectFaces({ force: true });
 
@@ -1257,7 +1290,24 @@ describe(PersonService.name, () => {
 
   describe('handleDetectFaces', () => {
     beforeEach(() => {
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
+    });
+
+    it('should replace the feature photo of a face that is no longer detected', async () => {
+      const asset = AssetFactory.from().face().file({ type: AssetFileType.Preview }).exif().build();
+      const { ownerId, personGroupId } = PersonFactory.create();
+      mocks.machineLearning.detectFaces.mockResolvedValue({ faces: [], imageHeight: 500, imageWidth: 400 });
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+      mocks.person.refreshFaces.mockResolvedValue({
+        isWritten: true,
+        resetPeople: [{ ownerId, personGroupId, thumbnailPath: '/thumbnails/p.jpeg' }],
+      });
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.handleDetectFaces({ id: asset.id });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/p.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
     });
 
     it('should skip without marking the asset as analysed when it was locked during detection', async () => {
@@ -1266,7 +1316,7 @@ describe(PersonService.name, () => {
       mocks.crypto.randomUUID.mockReturnValue(face.id);
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(false);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: false, resetPeople: [] });
 
       await expect(sut.handleDetectFaces({ id: asset.id })).resolves.toBe(JobStatus.Skipped);
 
@@ -1319,7 +1369,7 @@ describe(PersonService.name, () => {
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.search.searchFaces.mockResolvedValue([getForFaceSearch(face, 0.7)]);
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 
@@ -1362,7 +1412,7 @@ describe(PersonService.name, () => {
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
       mocks.crypto.randomUUID.mockReturnValue(face.id);
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 
@@ -1384,7 +1434,7 @@ describe(PersonService.name, () => {
       const asset = AssetFactory.from().face(face).file({ type: AssetFileType.Preview }).exif().build();
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 
@@ -1482,7 +1532,7 @@ describe(PersonService.name, () => {
 
       mocks.machineLearning.detectFaces.mockResolvedValue({ faces: [], imageHeight: 500, imageWidth: 400 });
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 
@@ -1496,7 +1546,7 @@ describe(PersonService.name, () => {
       mocks.crypto.randomUUID.mockReturnValue(face.id);
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 
@@ -1509,7 +1559,7 @@ describe(PersonService.name, () => {
 
       mocks.machineLearning.detectFaces.mockResolvedValue(getAsDetectedFace(face));
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
-      mocks.person.refreshFaces.mockResolvedValue(true);
+      mocks.person.refreshFaces.mockResolvedValue({ isWritten: true, resetPeople: [] });
 
       await sut.handleDetectFaces({ id: asset.id });
 

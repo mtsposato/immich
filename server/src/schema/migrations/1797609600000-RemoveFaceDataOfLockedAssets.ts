@@ -8,11 +8,13 @@ export async function up(db: Kysely<any>): Promise<void> {
       FROM (
         SELECT person."ownerId", person."personGroupId", person."thumbnailPath"
         FROM person
-        INNER JOIN asset_face ON asset_face.id = person."faceAssetId"
-        INNER JOIN asset ON asset.id = asset_face."assetId"
-        WHERE asset."ownerId" != person."ownerId"
+        LEFT JOIN asset_face ON asset_face.id = person."faceAssetId"
+        LEFT JOIN asset ON asset.id = asset_face."assetId"
+        WHERE (person."faceAssetId" IS NULL AND person."thumbnailPath" != '')
+          OR asset."ownerId" != person."ownerId"
           OR asset.visibility::text NOT IN ('timeline', 'archive')
           OR asset."deletedAt" IS NOT NULL
+          OR asset."isOffline"
       ) AS previous
       WHERE person."ownerId" = previous."ownerId"
         AND person."personGroupId" = previous."personGroupId"

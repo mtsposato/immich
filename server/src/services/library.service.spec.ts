@@ -26,6 +26,8 @@ describe(LibraryService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(LibraryService));
+    mocks.person.resetFeatureFacesFromAssets.mockResolvedValue([]);
+    mocks.person.resetFeatureFacesFromLibrary.mockResolvedValue([]);
 
     mocks.database.tryLock.mockResolvedValue(true);
     mocks.config.getWorker.mockReturnValue(ImmichWorker.Microservices);
@@ -368,6 +370,26 @@ describe(LibraryService.name, () => {
         isOffline: true,
         deletedAt: expect.anything(),
       });
+    });
+
+    it('should reset the feature photos that come from assets going offline', async () => {
+      const asset = AssetFactory.create({ libraryId: 'library-id', isExternal: true });
+      const people = [{ ownerId: asset.ownerId, personGroupId: newUuid(), thumbnailPath: '/thumbnails/person.jpeg' }];
+      mocks.assetJob.getForSyncAssets.mockResolvedValue([asset]);
+      mocks.storage.stat.mockRejectedValue(new Error('ENOENT, no such file or directory'));
+      mocks.person.resetFeatureFacesFromAssets.mockResolvedValue(people);
+
+      await sut.handleSyncAssets({
+        assetIds: [asset.id],
+        libraryId: newUuid(),
+        importPaths: ['/'],
+        exclusionPatterns: [],
+        totalAssets: 1,
+        progressCounter: 0,
+      });
+
+      expect(mocks.person.resetFeatureFacesFromAssets).toHaveBeenCalledWith([asset.id]);
+      expect(mocks.event.emit).toHaveBeenCalledWith('PersonFeatureFaceReset', { people });
     });
 
     it('should set assets deleted from disk as offline', async () => {
@@ -1157,6 +1179,19 @@ describe(LibraryService.name, () => {
       mocks.library.streamAssetIds.mockReturnValue(makeStream([AssetFactory.create()]));
 
       await expect(sut.handleDeleteLibrary({ id: library.id })).resolves.toBe(JobStatus.Success);
+    });
+
+    it('should reset the feature photos that come from the library', async () => {
+      const library = factory.library();
+      const people = [{ ownerId: library.ownerId, personGroupId: newUuid(), thumbnailPath: '/thumbnails/person.jpeg' }];
+      mocks.library.get.mockResolvedValue(library);
+      mocks.library.streamAssetIds.mockReturnValue(makeStream([AssetFactory.create()]));
+      mocks.person.resetFeatureFacesFromLibrary.mockResolvedValue(people);
+
+      await sut.handleDeleteLibrary({ id: library.id });
+
+      expect(mocks.person.resetFeatureFacesFromLibrary).toHaveBeenCalledWith(library.id);
+      expect(mocks.event.emit).toHaveBeenCalledWith('PersonFeatureFaceReset', { people });
     });
   });
 

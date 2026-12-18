@@ -146,7 +146,7 @@
           {const { SetCover } = $derived(getAlbumAssetActions($t, album, asset))}
           <ActionMenuItem action={SetCover} />
         {/if}
-        {#if person}
+        {#if person && isOwner && !isLocked && !asset.isTrashed && !asset.isOffline}
           {const { SetFeaturedPhoto } = $derived(getPersonAssetActions($t, person, asset))}
           <ActionMenuItem action={SetFeaturedPhoto} />
         {/if}
