@@ -834,6 +834,11 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and (
+    "asset_face"."ownerId" = "person"."ownerId"
+    and "asset_face"."assetVisibility" in ('archive', 'timeline')
+    and "asset_face"."assetDeletedAt" is null
+  )
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -928,6 +933,21 @@ select
     where
       "person"."personGroupId" = "person_group"."id"
       and "person"."ownerId" = $1
+      and (
+        "person"."faceAssetId" is null
+        or exists (
+          select
+          from
+            "asset_face"
+          where
+            "asset_face"."id" = "person"."faceAssetId"
+            and (
+              "asset_face"."ownerId" = "person"."ownerId"
+              and "asset_face"."assetVisibility" in ('archive', 'timeline')
+              and "asset_face"."assetDeletedAt" is null
+            )
+        )
+      )
   ) as "thumbnailPath",
   (
     select
@@ -940,6 +960,21 @@ select
     where
       "person"."personGroupId" = "person_group"."id"
       and "person"."thumbnailPath" != $3
+      and (
+        "person"."faceAssetId" is null
+        or exists (
+          select
+          from
+            "asset_face"
+          where
+            "asset_face"."id" = "person"."faceAssetId"
+            and (
+              "asset_face"."ownerId" = "person"."ownerId"
+              and "asset_face"."assetVisibility" in ('archive', 'timeline')
+              and "asset_face"."assetDeletedAt" is null
+            )
+        )
+      )
     limit
       $4
   ) as "sharedThumbnailPath"
@@ -1106,14 +1141,32 @@ set
   "faceAssetId" = $1,
   "thumbnailPath" = $2
 from
-  "asset_face"
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+    where
+      not (
+        "asset_face"."ownerId" = "person"."ownerId"
+        and "asset_face"."assetVisibility" in ('archive', 'timeline')
+        and "asset_face"."assetDeletedAt" is null
+      )
+      and (
+        "person"."ownerId" = $3
+        or "asset_face"."ownerId" = $4
+      )
+  ) as "stale"
 where
-  "asset_face"."id" = "person"."faceAssetId"
-  and "asset_face"."ownerId" != "person"."ownerId"
-  and (
-    "person"."ownerId" = $3
-    or "asset_face"."ownerId" = $4
-  )
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "stale"."thumbnailPath"
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1393,6 +1446,65 @@ where
   and "asset_face"."isVisible" is true
   and "asset_face"."assetVisibility" in ('archive', 'timeline')
   and "asset_face"."assetDeletedAt" is null
+
+-- PersonRepository.resetIneligibleFeatureFaces
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+    where
+      not (
+        "asset_face"."ownerId" = "person"."ownerId"
+        and "asset_face"."assetVisibility" in ('archive', 'timeline')
+        and "asset_face"."assetDeletedAt" is null
+      )
+  ) as "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "stale"."thumbnailPath"
+
+-- PersonRepository.resetFeatureFacesOfAssets
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+    where
+      not (
+        "asset_face"."ownerId" = "person"."ownerId"
+        and "asset_face"."assetVisibility" in ('archive', 'timeline')
+        and "asset_face"."assetDeletedAt" is null
+      )
+      and "asset_face"."assetId" = any ($3::uuid[])
+  ) as "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "stale"."thumbnailPath"
 
 -- PersonRepository.getLatestFaceDate
 select

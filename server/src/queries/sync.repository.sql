@@ -529,6 +529,17 @@ where
   "asset_face_audit"."id" < $1
   and "asset_face_audit"."id" > $2
   and "asset"."ownerId" = $3
+  and not exists (
+    select
+    from
+      "asset_face"
+    where
+      "asset_face"."id" = "asset_face_audit"."assetFaceId"
+      and (
+        "asset_face"."ownerId" = $4
+        or "asset_face"."assetVisibility" != $5
+      )
+  )
 order by
   "asset_face_audit"."id" asc
 
@@ -550,6 +561,17 @@ where
       "user"
     where
       "user"."id" = $3
+  )
+  and not exists (
+    select
+    from
+      "asset_face"
+    where
+      "asset_face"."id" = "asset_face_audit"."assetFaceId"
+      and (
+        "asset_face"."ownerId" = $4
+        or "asset_face"."assetVisibility" != $5
+      )
   )
 order by
   "asset_face_audit"."id" asc
@@ -608,6 +630,10 @@ where
       "user"
     where
       "user"."id" = $3
+  )
+  and (
+    "asset"."ownerId" = $4
+    or "asset"."visibility" != $5
   )
 order by
   "asset_face"."updateId" asc

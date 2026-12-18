@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { sql, type Kysely } from 'kysely';
+import { sql, type ExpressionBuilder, type Kysely } from 'kysely';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
 import { DummyValue, GenerateSql } from 'src/decorators.js';
-import { MemoryType } from 'src/enum.js';
+import { AssetVisibility, MemoryType } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 import type { SyncAck } from 'src/types.js';
 
@@ -469,6 +469,7 @@ class AssetFaceSync extends BaseSync {
       .select(['asset_face_audit.id', 'assetFaceId'])
       .leftJoin('asset', 'asset.id', 'asset_face_audit.assetId')
       .where('asset.ownerId', '=', options.userId)
+      .where((eb) => eb.not(this.isFaceVisibleTo(eb, options.userId)))
       .stream();
   }
 
@@ -481,7 +482,22 @@ class AssetFaceSync extends BaseSync {
       .where('owner.clusterGroupId', '=', ({ selectFrom }) =>
         selectFrom('user').select('user.clusterGroupId').where('user.id', '=', options.userId),
       )
+      .where((eb) => eb.not(this.isFaceVisibleTo(eb, options.userId)))
       .stream();
+  }
+
+  private isFaceVisibleTo(eb: ExpressionBuilder<DB, 'asset_face_audit'>, userId: string) {
+    return eb.exists(
+      eb
+        .selectFrom('asset_face')
+        .whereRef('asset_face.id', '=', 'asset_face_audit.assetFaceId')
+        .where((eb) =>
+          eb.or([
+            eb('asset_face.ownerId', '=', userId),
+            eb('asset_face.assetVisibility', '!=', AssetVisibility.Locked),
+          ]),
+        ),
+    );
   }
 
   cleanupAuditTable(daysAgo: number) {
@@ -508,6 +524,9 @@ class AssetFaceSync extends BaseSync {
       .innerJoin('user as owner', 'owner.id', 'asset.ownerId')
       .where('owner.clusterGroupId', '=', ({ selectFrom }) =>
         selectFrom('user').select('user.clusterGroupId').where('user.id', '=', options.userId),
+      )
+      .where((eb) =>
+        eb.or([eb('asset.ownerId', '=', options.userId), eb('asset.visibility', '!=', AssetVisibility.Locked)]),
       )
       .stream();
   }

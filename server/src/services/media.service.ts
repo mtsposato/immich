@@ -88,6 +88,10 @@ export class MediaService extends BaseService {
       await this.jobRepository.queueAll(jobs);
     }
 
+    const staleFeatureFaces = await this.personRepository.resetIneligibleFeatureFaces();
+    const staleThumbnailPaths = staleFeatureFaces.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
+    await Promise.all(staleThumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
+
     for await (const people of batched(this.personRepository.getAll(force ? undefined : { thumbnailPath: '' }))) {
       const jobs: JobItem[] = [];
       for (const person of people) {

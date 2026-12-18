@@ -51,6 +51,23 @@ describe(MediaService.name, () => {
   // TODO these should all become medium tests of either the service or the repository.
   // The entire logic of what to queue lives in the SQL query now
   describe('handleQueueGenerateThumbnails', () => {
+    beforeEach(() => {
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
+    });
+
+    it('should delete thumbnails cut from faces that may no longer be feature photos', async () => {
+      const stale = PersonFactory.create({ thumbnailPath: '/thumbnails/stale.jpeg' });
+      mocks.assetJob.streamForThumbnailJob.mockReturnValue(makeStream());
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([
+        { ownerId: stale.ownerId, personGroupId: stale.personGroupId, thumbnailPath: stale.thumbnailPath },
+      ]);
+      mocks.person.getAll.mockReturnValue(makeStream());
+
+      await sut.handleQueueGenerateThumbnails({ force: false });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/stale.jpeg');
+    });
+
     it('should queue all assets', async () => {
       const asset = AssetFactory.create();
       const person = PersonFactory.create({ faceAssetId: newUuid() });

@@ -400,6 +400,28 @@ describe(AssetService.name, () => {
       });
     });
 
+    it('should emit a lock event when assets move into the locked folder', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+      mocks.album.removeAssetsFromAll.mockResolvedValue();
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetLockAll', {
+        assetIds: ['asset-1', 'asset-2'],
+        userId: auth.user.id,
+      });
+    });
+
+    it('should not emit a lock event for other visibility changes', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+
+      await sut.updateAll(auth, { ids: ['asset-1'], visibility: AssetVisibility.Archive });
+
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetLockAll', expect.anything());
+    });
+
     it('should emit a websocket event if a sidecar write is not necessary', async () => {
       const auth = AuthFactory.create();
       const asset1 = AssetFactory.from().owner(auth.user).build();

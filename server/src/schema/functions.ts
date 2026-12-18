@@ -333,6 +333,16 @@ export const asset_face_update_asset_state = registerFunction({
       UPDATE asset_face
       SET "ownerId" = NEW."ownerId", "assetVisibility" = NEW."visibility", "assetDeletedAt" = NEW."deletedAt"
       WHERE "assetId" = NEW."id";
+      IF NEW."visibility" = 'locked' AND OLD."visibility" != 'locked' THEN
+        INSERT INTO asset_face_audit ("assetFaceId", "assetId")
+        SELECT "id", "assetId"
+        FROM asset_face
+        WHERE "assetId" = NEW."id";
+      ELSIF OLD."visibility" = 'locked' AND NEW."visibility" != 'locked' THEN
+        UPDATE asset_face
+        SET "updatedAt" = clock_timestamp()
+        WHERE "assetId" = NEW."id";
+      END IF;
       RETURN NULL;
     END`,
 });

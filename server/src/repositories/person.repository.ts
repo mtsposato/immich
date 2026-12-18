@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type StaleFeatureFace = PersonId & { thumbnailPath: string };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -165,6 +167,26 @@ const visibleFaces = selectFrom('asset_face')
   .where('asset_face.isVisible', 'is', true)
   .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
   .where('asset_face.assetDeletedAt', 'is', null);
+
+const featureFaceVisibilities = [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)];
+
+const isEligibleFeatureFace = (eb: ExpressionBuilder<DB, 'person' | 'asset_face'>) =>
+  eb.and([
+    eb('asset_face.ownerId', '=', eb.ref('person.ownerId')),
+    eb('asset_face.assetVisibility', 'in', featureFaceVisibilities),
+    eb('asset_face.assetDeletedAt', 'is', null),
+  ]);
+
+const hasNoIneligibleFeatureFace = (eb: ExpressionBuilder<DB, 'person'>) =>
+  eb.or([
+    eb('person.faceAssetId', 'is', null),
+    eb.exists(
+      eb
+        .selectFrom('asset_face')
+        .whereRef('asset_face.id', '=', 'person.faceAssetId')
+        .where((eb) => isEligibleFeatureFace(eb)),
+    ),
+  ]);
 
 const withPerson = ({ viewingUserId }: WithPersonOptions) => {
   return (eb: ExpressionBuilder<DB, 'asset_face'>) =>
@@ -576,6 +598,7 @@ export class PersonRepository {
       .where('person.ownerId', '=', ownerId)
       .where('person.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
+      .where(isEligibleFeatureFace)
       .executeTakeFirst();
   }
 
@@ -612,6 +635,7 @@ export class PersonRepository {
           .select('person.thumbnailPath')
           .whereRef('person.personGroupId', '=', 'person_group.id')
           .where('person.ownerId', '=', ownerId)
+          .where(hasNoIneligibleFeatureFace)
           .as('thumbnailPath'),
         selectFrom('person')
           .innerJoin('person_user', (join) =>
@@ -623,6 +647,7 @@ export class PersonRepository {
           .select('person.thumbnailPath')
           .whereRef('person.personGroupId', '=', 'person_group.id')
           .where('person.thumbnailPath', '!=', '')
+          .where(hasNoIneligibleFeatureFace)
           .limit(1)
           .as('sharedThumbnailPath'),
       ])
@@ -705,16 +730,9 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
-      await trx
-        .updateTable('person')
-        .from('asset_face')
-        .set({ faceAssetId: null, thumbnailPath: '' })
-        .whereRef('asset_face.id', '=', 'person.faceAssetId')
-        .whereRef('asset_face.ownerId', '!=', 'person.ownerId')
-        .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset_face.ownerId', '=', userId)]))
-        .execute();
+  reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<StaleFeatureFace[]> {
+    return this.db.transaction().execute(async (trx) => {
+      const staleFeatureFaces = await this.resetFeatureFaces(trx, { userId });
 
       // a group nobody else has people in moves across as it is
       await trx
@@ -769,7 +787,7 @@ export class PersonRepository {
         .execute();
 
       if (mapping.length === 0) {
-        return;
+        return staleFeatureFaces;
       }
 
       const oldIds = mapping.map(({ oldId }) => oldId);
@@ -803,6 +821,8 @@ export class PersonRepository {
           ),
         )
         .execute();
+
+      return staleFeatureFaces;
     });
   }
 
@@ -936,9 +956,46 @@ export class PersonRepository {
       .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
-      .where('asset_face.assetVisibility', 'in', [sql.lit(AssetVisibility.Archive), sql.lit(AssetVisibility.Timeline)])
+      .where('asset_face.assetVisibility', 'in', featureFaceVisibilities)
       .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
+  }
+
+  @GenerateSql()
+  resetIneligibleFeatureFaces(): Promise<StaleFeatureFace[]> {
+    return this.resetFeatureFaces(this.db, {});
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  @ChunkedArray()
+  resetFeatureFacesOfAssets(assetIds: string[]): Promise<StaleFeatureFace[]> {
+    if (assetIds.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.resetFeatureFaces(this.db, { assetIds });
+  }
+
+  private resetFeatureFaces(db: Kysely<DB>, { userId, assetIds }: { userId?: string; assetIds?: string[] }) {
+    return db
+      .updateTable('person')
+      .from((eb) =>
+        eb
+          .selectFrom('person')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where((eb) => eb.not(isEligibleFeatureFace(eb)))
+          .$if(!!userId, (qb) =>
+            qb.where((eb) => eb.or([eb('person.ownerId', '=', userId!), eb('asset_face.ownerId', '=', userId!)])),
+          )
+          .$if(!!assetIds, (qb) => qb.where('asset_face.assetId', '=', anyUuid(assetIds!)))
+          .as('stale'),
+      )
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'stale.ownerId')
+      .whereRef('person.personGroupId', '=', 'stale.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'stale.thumbnailPath'])
+      .execute();
   }
 
   @GenerateSql()
