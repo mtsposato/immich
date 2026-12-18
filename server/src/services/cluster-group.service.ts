@@ -96,7 +96,7 @@ export class ClusterGroupService extends BaseService {
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
 
-    const people = await this.personRepository.clearFeatureFacesCrossingOwner(auth.user.id);
+    const people = await this.personRepository.clearIneligibleFeatureFaces({ userId: auth.user.id });
     if (people.length > 0) {
       await this.eventRepository.emit('ClusterGroupLeave', { userId: auth.user.id, people });
     }

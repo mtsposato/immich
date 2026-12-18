@@ -58,6 +58,7 @@ type EventMap = {
   AssetOcrExtracted: [{ assetId: string; userId: string }];
 
   // asset bulk events
+  AssetLockAll: [{ assetIds: string[]; userId: string }];
   AssetTrashAll: [{ assetIds: string[]; userId: string }];
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];

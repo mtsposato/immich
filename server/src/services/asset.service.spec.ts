@@ -400,6 +400,33 @@ describe(AssetService.name, () => {
       });
     });
 
+    it('should emit AssetLockAll when assets are moved to the locked folder', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+      mocks.asset.getByIds.mockResolvedValue([]);
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.album.removeAssetsFromAll).toHaveBeenCalledWith(['asset-1', 'asset-2']);
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetLockAll', {
+        assetIds: ['asset-1', 'asset-2'],
+        userId: auth.user.id,
+      });
+    });
+
+    it('should queue face detection for assets leaving the locked folder', async () => {
+      const auth = AuthFactory.create();
+      const locked = AssetFactory.from({ visibility: AssetVisibility.Locked }).owner(auth.user).build();
+      const archived = AssetFactory.from({ visibility: AssetVisibility.Archive }).owner(auth.user).build();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([locked.id, archived.id]));
+      mocks.asset.getByIds.mockResolvedValue([locked, archived]);
+
+      await sut.updateAll(auth, { ids: [locked.id, archived.id], visibility: AssetVisibility.Timeline });
+
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('AssetLockAll', expect.anything());
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([{ name: JobName.AssetDetectFaces, data: { id: locked.id } }]);
+    });
+
     it('should emit a websocket event if a sidecar write is not necessary', async () => {
       const auth = AuthFactory.create();
       const asset1 = AssetFactory.from().owner(auth.user).build();

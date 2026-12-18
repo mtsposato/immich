@@ -87,6 +87,7 @@ where
   and "user"."clusterGroupId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" != $3
 
 -- PersonRepository.forBirthdayMemories
 select
@@ -834,6 +835,10 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = "person"."ownerId"
+  and "asset"."visibility" in ($3, $4)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1163,7 +1168,7 @@ from
   "mapping"
 commit
 
--- PersonRepository.clearFeatureFacesCrossingOwner
+-- PersonRepository.clearIneligibleFeatureFaces (byUser)
 update "person"
 set
   "faceAssetId" = $1,
@@ -1179,10 +1184,16 @@ from
       inner join "asset_face" on "asset_face"."id" = "featured"."faceAssetId"
       inner join "asset" on "asset"."id" = "asset_face"."assetId"
     where
-      "asset"."ownerId" != "featured"."ownerId"
+      (
+        "asset"."ownerId" != "featured"."ownerId"
+        or "asset"."visibility" not in ($3, $4)
+        or "asset"."deletedAt" is not null
+        or "asset_face"."deletedAt" is not null
+        or "asset_face"."isVisible" is not true
+      )
       and (
-        "featured"."ownerId" = $3
-        or "asset"."ownerId" = $4
+        "featured"."ownerId" = $5
+        or "asset"."ownerId" = $6
       )
   ) as "previous"
 where
@@ -1192,6 +1203,75 @@ returning
   "previous"."ownerId",
   "previous"."personGroupId",
   "previous"."thumbnailPath"
+
+-- PersonRepository.clearIneligibleFeatureFaces (byAssets)
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "featured"."ownerId",
+      "featured"."personGroupId",
+      "featured"."thumbnailPath"
+    from
+      "person" as "featured"
+      inner join "asset_face" on "asset_face"."id" = "featured"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        "asset"."ownerId" != "featured"."ownerId"
+        or "asset"."visibility" not in ($3, $4)
+        or "asset"."deletedAt" is not null
+        or "asset_face"."deletedAt" is not null
+        or "asset_face"."isVisible" is not true
+      )
+      and "asset"."id" = any ($5::uuid[])
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.deleteFacesOfLockedAssets (all)
+begin
+delete from "asset_face" using "asset"
+where
+  "asset"."id" = "asset_face"."assetId"
+  and "asset"."visibility" = $1
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+from
+  "asset"
+where
+  "asset"."id" = "asset_job_status"."assetId"
+  and "asset"."visibility" = $2
+  and "asset_job_status"."facesRecognizedAt" is not null
+commit
+
+-- PersonRepository.deleteFacesOfLockedAssets (byAssets)
+begin
+delete from "asset_face" using "asset"
+where
+  "asset"."id" = "asset_face"."assetId"
+  and "asset"."visibility" = $1
+  and "asset"."id" = any ($2::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+from
+  "asset"
+where
+  "asset"."id" = "asset_job_status"."assetId"
+  and "asset"."visibility" = $2
+  and "asset_job_status"."facesRecognizedAt" is not null
+  and "asset"."id" = any ($3::uuid[])
+commit
 
 -- PersonRepository.createGroups
 insert into
@@ -1447,6 +1527,10 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $4
+  and "asset"."visibility" in ($5, $6)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson
 select

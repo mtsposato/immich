@@ -43,7 +43,7 @@ import {
 } from 'src/enum.js';
 import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import { FeatureFaceScope, PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -264,7 +264,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -344,6 +348,30 @@ export class PersonService extends BaseService {
 
   @OnEvent({ name: 'ClusterGroupLeave' })
   async onClusterGroupLeave({ people }: ArgOf<'ClusterGroupLeave'>) {
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetsLock({ assetIds }: ArgOf<'AssetLockAll'>) {
+    await this.removeIneligibleFeaturePhotos({ assetIds });
+    await this.personRepository.deleteFacesOfLockedAssets(assetIds);
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetsTrash({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    await this.removeIneligibleFeaturePhotos({ assetIds });
+  }
+
+  private async removeIneligibleFeaturePhotos(scope: FeatureFaceScope = {}) {
+    const people = await this.personRepository.clearIneligibleFeatureFaces(scope);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  private async replaceFeaturePhotos(people: Array<PersonId & { thumbnailPath: string }>) {
+    if (people.length === 0) {
+      return;
+    }
+
     await Promise.all(
       people
         .filter(({ thumbnailPath }) => !!thumbnailPath)
@@ -355,6 +383,9 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    await this.removeIneligibleFeaturePhotos();
+    await this.personRepository.deleteFacesOfLockedAssets();
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
@@ -593,6 +624,11 @@ export class PersonService extends BaseService {
         return JobStatus.Skipped;
       }
 
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} because its asset is locked`);
+        return JobStatus.Skipped;
+      }
+
       if (!face.faceSearch?.embedding) {
         this.logger.warn(`Face ${id} does not have an embedding`);
         return JobStatus.Failed;
@@ -800,6 +836,10 @@ export class PersonService extends BaseService {
 
     if (!asset) {
       throw new NotFoundException('Asset not found');
+    }
+
+    if (asset.visibility === AssetVisibility.Locked) {
+      throw new BadRequestException('Cannot add a face to a locked asset');
     }
 
     const edits = asset.edits || [];

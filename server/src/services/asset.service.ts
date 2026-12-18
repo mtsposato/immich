@@ -102,7 +102,9 @@ export class AssetService extends BaseService {
 
     const wroteMetadata = await this.updateExif({ id, description, dateTimeOriginal, latitude, longitude, rating });
 
+    const unlockedIds = await this.getIdsLeavingLockedFolder([id], rest.visibility);
     const asset = await this.assetRepository.update({ id, ...rest });
+    await this.onVisibilityChanged(auth, { ids: [id], visibility: rest.visibility, unlockedIds });
 
     if (previousMotion && asset) {
       await onAfterUnlink(repos, {
@@ -168,6 +170,7 @@ export class AssetService extends BaseService {
       shouldWriteSidecar = true;
     }
 
+    const unlockedIds = await this.getIdsLeavingLockedFolder(ids, visibility);
     if (Object.keys(assetDto).length > 0) {
       await this.assetRepository.updateAll(ids, assetDto);
     }
@@ -175,6 +178,7 @@ export class AssetService extends BaseService {
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
     }
+    await this.onVisibilityChanged(auth, { ids, visibility, unlockedIds });
 
     if (shouldWriteSidecar) {
       await this.jobRepository.queueAll(ids.map((id) => ({ name: JobName.SidecarWrite, data: { id } })));
@@ -183,6 +187,28 @@ export class AssetService extends BaseService {
       for (const asset of assets) {
         this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
       }
+    }
+  }
+
+  private async getIdsLeavingLockedFolder(ids: string[], visibility?: AssetVisibility) {
+    if (!visibility || visibility === AssetVisibility.Locked) {
+      return [];
+    }
+
+    const assets = await this.assetRepository.getByIds(ids);
+    return assets.filter((asset) => asset.visibility === AssetVisibility.Locked).map((asset) => asset.id);
+  }
+
+  private async onVisibilityChanged(
+    auth: AuthDto,
+    { ids, visibility, unlockedIds }: { ids: string[]; visibility?: AssetVisibility; unlockedIds: string[] },
+  ) {
+    if (visibility === AssetVisibility.Locked) {
+      await this.eventRepository.emit('AssetLockAll', { assetIds: ids, userId: auth.user.id });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.jobRepository.queueAll(unlockedIds.map((id) => ({ name: JobName.AssetDetectFaces, data: { id } })));
     }
   }
 
