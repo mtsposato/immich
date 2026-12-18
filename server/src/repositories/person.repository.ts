@@ -918,15 +918,31 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', AssetVisibility.Timeline)
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  clearFeatureFacesFromOtherOwners(faceOwnerId: string) {
+    return this.db
+      .updateTable('person')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .where('person.ownerId', '!=', faceOwnerId)
+      .where('person.faceAssetId', 'in', (eb) =>
+        eb.selectFrom('asset_face').select('asset_face.id').where('asset_face.ownerId', '=', faceOwnerId),
+      )
+      .returning(['person.ownerId', 'person.personGroupId'])
+      .execute();
   }
 
   @GenerateSql()
