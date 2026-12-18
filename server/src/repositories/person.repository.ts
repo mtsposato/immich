@@ -20,7 +20,14 @@ import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
 import { PersonGroupTable } from 'src/schema/tables/person-group.table.js';
 import { PersonTable } from 'src/schema/tables/person.table.js';
-import { anyUuid, dummy, inSharedAlbum, removeUndefinedKeys, withFilePath } from 'src/utils/database.js';
+import {
+  anyUuid,
+  dummy,
+  inSharedAlbum,
+  removeUndefinedKeys,
+  withDefaultVisibility,
+  withFilePath,
+} from 'src/utils/database.js';
 import { isLeapDayObserved } from 'src/utils/date.js';
 import { paginationHelper, type PaginationOptions } from 'src/utils/pagination.js';
 
@@ -97,6 +104,7 @@ export type GetFacesOptions = WithPersonOptions & { isVisible?: boolean };
 export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
+export type PersonWithThumbnailPath = PersonId & { thumbnailPath: string };
 
 export type WithPersonOptions = {
   /** whose version of the person to select */
@@ -705,8 +713,8 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<PersonWithThumbnailPath[]> {
+    return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -759,42 +767,90 @@ export class PersonRepository {
         .select(['mapping.oldId', 'mapping.newId'])
         .execute();
 
-      if (mapping.length === 0) {
-        return;
+      const oldIds = mapping.map(({ oldId }) => oldId);
+      if (mapping.length > 0) {
+        await this.remapSharedGroups(trx, userId, mapping);
       }
 
-      const oldIds = mapping.map(({ oldId }) => oldId);
-      const newIds = mapping.map(({ newId }) => newId);
-      const remapped = sql<{
-        oldId: string;
-        newId: string;
-      }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as(
-        'mapping',
-      );
-
-      await trx
-        .updateTable('person')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('person.personGroupId', '=', 'mapping.oldId')
-        .where('person.ownerId', '=', userId)
-        .execute();
-
-      await trx
-        .updateTable('asset_face')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
-        .where(({ exists, selectFrom }) =>
-          exists(
-            selectFrom('asset')
-              .select('asset.id')
-              .whereRef('asset.id', '=', 'asset_face.assetId')
-              .where('asset.ownerId', '=', userId),
-          ),
-        )
-        .execute();
+      return this.resetForeignFeatureFaces(trx, userId, oldIds);
     });
+  }
+
+  private async remapSharedGroups(trx: Kysely<DB>, userId: string, mapping: { oldId: string; newId: string }[]) {
+    const oldIds = mapping.map(({ oldId }) => oldId);
+    const newIds = mapping.map(({ newId }) => newId);
+    const remapped = sql<{
+      oldId: string;
+      newId: string;
+    }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as('mapping');
+
+    await trx
+      .updateTable('person')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('person.personGroupId', '=', 'mapping.oldId')
+      .where('person.ownerId', '=', userId)
+      .execute();
+
+    await trx
+      .updateTable('asset_face')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('asset')
+            .select('asset.id')
+            .whereRef('asset.id', '=', 'asset_face.assetId')
+            .where('asset.ownerId', '=', userId),
+        ),
+      )
+      .execute();
+  }
+
+  private async resetForeignFeatureFaces(trx: Kysely<DB>, userId: string, personGroupIds: string[]) {
+    const stale = await trx
+      .selectFrom('person')
+      .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+      .where('person.faceAssetId', 'is not', null)
+      .where((eb) =>
+        eb.or([
+          eb('person.ownerId', '=', userId),
+          ...(personGroupIds.length > 0 ? [eb('person.personGroupId', 'in', personGroupIds)] : []),
+        ]),
+      )
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('asset_face')
+              .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+              .select('asset_face.id')
+              .whereRef('asset_face.id', '=', 'person.faceAssetId')
+              .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+              .whereRef('asset.ownerId', '=', 'person.ownerId'),
+          ),
+        ),
+      )
+      .forUpdate()
+      .execute();
+
+    if (stale.length === 0) {
+      return [];
+    }
+
+    await trx
+      .updateTable('person')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .where((eb) =>
+        eb(
+          eb.refTuple('person.ownerId', 'person.personGroupId'),
+          'in',
+          stale.map(({ ownerId, personGroupId }) => eb.tuple(ownerId, personGroupId)),
+        ),
+      )
+      .execute();
+
+    return stale;
   }
 
   @GenerateSql({ params: [DummyValue.UUID, 2] })
@@ -918,14 +974,18 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .$call(withDefaultVisibility)
       .executeTakeFirst();
   }
 

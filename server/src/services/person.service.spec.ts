@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -725,6 +728,33 @@ describe(PersonService.name, () => {
         {
           name: JobName.PersonGenerateThumbnail,
           data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
+        },
+      ]);
+    });
+  });
+
+  describe('onClusterGroupFeatureFacesReset', () => {
+    it('should remove the stale thumbnails and pick new feature photos', async () => {
+      const withThumbnail = PersonFactory.create({ thumbnailPath: '/thumbs/stale.jpeg' });
+      const withoutThumbnail = PersonFactory.create({ thumbnailPath: '' });
+
+      mocks.person.getRandomFace.mockResolvedValue(AssetFaceFactory.create());
+      await sut.onClusterGroupFeatureFacesReset({ people: [withThumbnail, withoutThumbnail] });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledTimes(1);
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/stale.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: withThumbnail.ownerId,
+        personGroupId: withThumbnail.personGroupId,
+      });
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: withThumbnail.ownerId, personGroupId: withThumbnail.personGroupId },
+        },
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: withoutThumbnail.ownerId, personGroupId: withoutThumbnail.personGroupId },
         },
       ]);
     });
