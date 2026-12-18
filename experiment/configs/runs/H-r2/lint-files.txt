@@ -1,0 +1,12 @@
+src/repositories/asset-job.repository.ts
+src/repositories/event.repository.ts
+src/repositories/person.repository.ts
+src/repositories/search.repository.ts
+src/repositories/sync.repository.ts
+src/services/cluster-group.service.spec.ts
+src/services/cluster-group.service.ts
+src/services/media.service.ts
+src/services/person.service.spec.ts
+src/services/person.service.ts
+test/medium/specs/services/cluster-group-leave.service.spec.ts
+test/medium/specs/sync/sync-asset-face.spec.ts

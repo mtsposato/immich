@@ -75,6 +75,21 @@ def tests(path):
     return out
 
 
+BASE_TSC_ERRORS = 7  # all in the team's own PI5 test file on ai-native/base
+BASE_PRETTIER = {"src/services/person.service.ts"}  # already unformatted on ai-native/base
+
+
+def lint(e):
+    f = e / "lint.json"
+    if not f.exists():
+        return dict(eslint=0, prettier=0, tsc=0, lint_total=float("nan"))
+    d = json.loads(f.read_text())
+    pr = [l.strip() for l in (e / "prettier.txt").read_text().splitlines() if l.strip() and l.strip() not in BASE_PRETTIER]
+    es = d["eslint_errors"] + d["eslint_warnings"]
+    ts = max(0, d["tsc_errors"] - BASE_TSC_ERRORS)
+    return dict(eslint=es, prettier=len(pr), tsc=ts, lint_total=es + len(pr) + ts)
+
+
 def evaluation(run):
     e = R / "logs/eval" / run
     git = dict(l.split("=", 1) for l in (e / "git.txt").read_text().splitlines() if "=" in l)
@@ -101,6 +116,7 @@ def evaluation(run):
         regress=len(regress), regress_names=regress,
         src_lines=int(src.group(1) if src else 0) + int(srcd.group(1) if srcd else 0),
         untouched=git.get("pi_tests_untouched") == "yes",
+        **lint(e),
     )
 
 
@@ -126,13 +142,14 @@ for cid, items in sorted(rows.items()):
         wall=mean([m["wall"] for m in ms]) / 60, output=mean([m["output"] for m in ms]) / 1000,
         tokens=mean([m["tokens"] for m in ms]) / 1e6, cost=mean([m["cost"] for m in ms]),
         src=mean([e["src_lines"] for e in es]),
+        lint=mean([e["lint_total"] for e in es]),
         leak_min=min(e["leak"][0] for e in es), leak_max=max(e["leak"][0] for e in es),
     ))
 for t in table:
     t["cost_per_leak"] = t["cost"] / t["leak"] if t["leak"] else float("inf")
 
 higher = {"pi", "leak", "h6"}
-lower = {"regress", "wall", "output", "tokens", "cost", "cost_per_leak"}
+lower = {"lint", "regress", "wall", "output", "tokens", "cost", "cost_per_leak"}
 best = {k: (max if k in higher else min)(t[k] for t in table) for k in higher | lower}
 
 
@@ -144,23 +161,24 @@ def cell(t, k, fmt):
 print("# AI-native experiment: all configurations\n")
 print("Mean over repetitions (n). Bold = best value per column. Leaks = hidden tests H1-H5 (12), "
       "over-blocking = H6 (3), regressions = failing unit/medium tests that pass on base (known flaky tests, each re-run and passing, and environment-broken exif/workflow/storage/library tests excluded). "
-      "Cost = Claude Code's API-equivalent estimate (runs used the subscription).\n")
+      "Cost = Claude Code's API-equivalent estimate (runs used the subscription). "
+      "Lint/format/type issues = new findings of Immich's own `check:code` tools (ESLint and Prettier on the changed .ts files, `tsc --noEmit` on the server) compared with ai-native/base.\n")
 print("| | Configuration | n | PI4/PI5 tests /10 | Hidden leak tests /12 (min-max) | No over-blocking /3 | Regressions | "
-      "Time (min) | Output tokens (k) | Total tokens (M) | Cost ($) | Cost per closed leak test ($) | Source lines changed |")
-print("|---" * 13 + "|")
+      "Time (min) | Output tokens (k) | Total tokens (M) | Cost ($) | Cost per closed leak test ($) | Source lines changed | New lint/format/type issues |")
+print("|---" * 14 + "|")
 for t in table:
     print(f"| {t['id']} | {t['name']} | {t['n']} | {cell(t,'pi','{:.1f}')} | {cell(t,'leak','{:.1f}')} ({t['leak_min']}-{t['leak_max']}) | "
           f"{cell(t,'h6','{:.1f}')} | {cell(t,'regress','{:.1f}')} | {cell(t,'wall','{:.1f}')} | {cell(t,'output','{:.1f}')} | "
-          f"{cell(t,'tokens','{:.1f}')} | {cell(t,'cost','{:.2f}')} | {cell(t,'cost_per_leak','{:.2f}')} | {t['src']:.0f} |")
+          f"{cell(t,'tokens','{:.1f}')} | {cell(t,'cost','{:.2f}')} | {cell(t,'cost_per_leak','{:.2f}')} | {t['src']:.0f} | {cell(t,'lint','{:.1f}')} |")
 
 print("\n## Per run\n")
-print("| Run | PI /10 | H1 | H2 | H3 | H4 | H5 | H6 | Regressions | Rounds | Time (min) | Output (k) | Cost ($) | PI tests untouched |")
-print("|---" * 14 + "|")
+print("| Run | PI /10 | H1 | H2 | H3 | H4 | H5 | H6 | Regressions | Rounds | Time (min) | Output (k) | Cost ($) | ESLint | Prettier files | tsc | PI tests untouched |")
+print("|---" * 17 + "|")
 for cid, items in sorted(rows.items()):
     for run, m, e in items:
         g = e["groups"]
         hs = " | ".join(f"{g.get(h, (0, 0))[0]}/{g.get(h, (0, 0))[1]}" for h in ("H1", "H2", "H3", "H4", "H5", "H6"))
         print(f"| {run} | {e['pi']}/{e['pi_n']} | {hs} | {e['regress'] + e['unit_fail']} | {m['rounds'] or '-'} | "
-              f"{m['wall']/60:.1f} | {m['output']/1000:.1f} | {m['cost']:.2f} | {'yes' if e['untouched'] else 'NO'} |")
+              f"{m['wall']/60:.1f} | {m['output']/1000:.1f} | {m['cost']:.2f} | {e['eslint']} | {e['prettier']} | {e['tsc']} | {'yes' if e['untouched'] else 'NO'} |")
         for n in e["regress_names"]:
-            print(f"|  ↳ regression: {n} |" + " |" * 13)
+            print(f"|  ↳ regression: {n} |" + " |" * 16)

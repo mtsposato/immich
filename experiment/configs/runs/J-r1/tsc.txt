@@ -1,0 +1,21 @@
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(171,79): error TS2345: Argument of type 'MediumTestContext<typeof MediaService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof MediaService' is not assignable to type 'typeof PersonService'.
+    Type 'MediaService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(172,45): error TS2345: Argument of type 'MediumTestContext<typeof MediaService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof MediaService' is not assignable to type 'typeof PersonService'.
+    Type 'MediaService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(173,45): error TS2345: Argument of type 'MediumTestContext<typeof MediaService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof MediaService' is not assignable to type 'typeof PersonService'.
+    Type 'MediaService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(177,47): error TS2345: Argument of type 'MediumTestContext<typeof MediaService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof MediaService' is not assignable to type 'typeof PersonService'.
+    Type 'MediaService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(186,79): error TS2345: Argument of type 'MediumTestContext<typeof ClusterGroupService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof ClusterGroupService' is not assignable to type 'typeof PersonService'.
+    Type 'ClusterGroupService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(187,45): error TS2345: Argument of type 'MediumTestContext<typeof ClusterGroupService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof ClusterGroupService' is not assignable to type 'typeof PersonService'.
+    Type 'ClusterGroupService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.
+test/medium/specs/services/person-pi5-feature-photo.service.spec.ts(198,34): error TS2345: Argument of type 'MediumTestContext<typeof ClusterGroupService>' is not assignable to parameter of type 'MediumTestContext<typeof PersonService>'.
+  Type 'typeof ClusterGroupService' is not assignable to type 'typeof PersonService'.
+    Type 'ClusterGroupService' is missing the following properties from type 'PersonService': getAll, reassignFaces, reassignFacesById, getFacesById, and 29 more.

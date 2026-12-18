@@ -7,6 +7,8 @@ Question: which AI configuration fixes PI4 + PI5 best with the fewest tokens?
 - **Evaluation** ([`setup/evaluate.sh`](setup/evaluate.sh)), run by us after each run: the 10 visible PI4/PI5 tests, the full unit suite, the full medium suite (regressions vs base), and a **hidden test set**.
 - **Config M** (Opus medium coder + Opus high reviewer) was added after the first 12, as the candidate for best result with fewest tokens.
 - **Hidden tests** ([`hidden-tests/`](hidden-tests/)): written beforehand by a third model (OpenAI GPT-6.1-sol via Codex CLI, reasoning effort high) from [`hidden-tests/prompt.md`](hidden-tests/prompt.md), never shown to the agents. H1-H5 = 12 leak checks (other ways the private face/thumbnail can still leak), H6 = 3 checks that normal behaviour is not blocked. Base scores 3/15 (only H6).
+- **Code quality** ([`setup/lint-eval.sh`](setup/lint-eval.sh)): Immich's own `check:code` tools per run: ESLint and Prettier on the `.ts` files the agent changed, `tsc --noEmit` on the whole server. Only findings that are new compared with `ai-native/base` count (base already has 7 tsc errors in the team's PI5 test file and an unformatted `person.service.ts`). Result: 0 new findings in all 26 runs.
+- **Cost:** Claude Code logs the token usage of every step (input, cache write, cache read, output) and prices it at the official API rates per model (`total_cost_usd`); we summed the steps per run. Recomputed by hand for all 63 Opus/Sonnet steps: exact match. API-equivalent only; the runs used the subscription.
 - **Orchestration:** [`setup/orchestrate.sh`](setup/orchestrate.sh), table: [`setup/aggregate.py`](setup/aggregate.py).
 
 ## Branches

@@ -1,0 +1,6 @@
+src/repositories/asset-job.repository.ts
+src/repositories/person.repository.ts
+src/services/cluster-group.service.ts
+src/services/media.service.ts
+src/services/person.service.spec.ts
+src/services/person.service.ts

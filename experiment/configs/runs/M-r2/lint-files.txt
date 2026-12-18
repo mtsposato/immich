@@ -1,0 +1,16 @@
+src/repositories/asset-job.repository.ts
+src/repositories/event.repository.ts
+src/repositories/person.repository.ts
+src/repositories/search.repository.ts
+src/schema/migrations/1797627859458-RemoveFacesOfLockedAssetsAndIneligibleFeatureFaces.ts
+src/services/asset.service.spec.ts
+src/services/asset.service.ts
+src/services/cluster-group.service.ts
+src/services/duplicate.service.ts
+src/services/media.service.spec.ts
+src/services/media.service.ts
+src/services/metadata.service.ts
+src/services/person.service.spec.ts
+src/services/person.service.ts
+test/medium/specs/repositories/person.repository.spec.ts
+test/medium/specs/services/person-locked-faces.service.spec.ts
