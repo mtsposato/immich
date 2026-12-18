@@ -276,6 +276,7 @@ with
           "user"."clusterGroupId" = $2
       )
       and "asset"."deletedAt" is null
+      and "asset"."visibility" in ('timeline', 'archive')
       and "asset_face"."deletedAt" is null
     order by
       "distance"

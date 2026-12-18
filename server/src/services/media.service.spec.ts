@@ -42,6 +42,7 @@ describe(MediaService.name, () => {
 
   beforeEach(() => {
     ({ sut, mocks } = newTestService(MediaService));
+    mocks.person.resetInvalidFeatureFaces.mockResolvedValue([]);
   });
 
   it('should be defined', () => {
@@ -134,6 +135,31 @@ describe(MediaService.name, () => {
           },
         },
       ]);
+    });
+
+    it('should replace invalid feature photos before queueing people', async () => {
+      const person = PersonFactory.create({ thumbnailPath: '', faceAssetId: null });
+      const featureFace = AssetFaceFactory.create();
+      mocks.person.resetInvalidFeatureFaces.mockResolvedValue([
+        { ownerId: person.ownerId, personGroupId: person.personGroupId, thumbnailPath: '/leaked.jpeg' },
+      ]);
+      mocks.assetJob.streamForThumbnailJob.mockReturnValue(makeStream());
+      mocks.person.getAll.mockReturnValue(makeStream([person]));
+      mocks.person.getRandomFace.mockResolvedValue(featureFace);
+      mocks.storage.unlink.mockResolvedValue();
+
+      await sut.handleQueueGenerateThumbnails({ force: true });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/leaked.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
+      expect(mocks.person.update).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+        faceAssetId: featureFace.id,
+      });
     });
 
     it('should queue all assets with missing resize path', async () => {

@@ -834,6 +834,9 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = "person"."ownerId"
+  and "asset"."visibility" in ('timeline', 'archive')
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1161,6 +1164,43 @@ select
   "mapping"."newId"
 from
   "mapping"
+update "user"
+set
+  "clusterGroupId" = $1
+where
+  "user"."id" = $2
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "previous"."ownerId",
+      "previous"."personGroupId",
+      "previous"."thumbnailPath"
+    from
+      "person" as "previous"
+      inner join "asset_face" on "asset_face"."id" = "previous"."faceAssetId"
+    where
+      (
+        "asset_face"."ownerId" != "previous"."ownerId"
+        or "asset_face"."assetVisibility" not in ('timeline', 'archive')
+        or "asset_face"."assetDeletedAt" is not null
+        or "asset_face"."deletedAt" is not null
+      )
+      and (
+        "previous"."ownerId" = $3
+        or "asset_face"."ownerId" = $4
+      )
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
 commit
 
 -- PersonRepository.createGroups
@@ -1381,7 +1421,7 @@ where
   and "asset_face"."assetVisibility" = 'timeline'
   and "asset_face"."assetDeletedAt" is null
 
--- PersonRepository.resetFeatureFacesAcrossClusterGroup
+-- PersonRepository.resetInvalidFeatureFaces
 update "person"
 set
   "faceAssetId" = $1,
@@ -1397,46 +1437,10 @@ from
       inner join "asset_face" on "asset_face"."id" = "previous"."faceAssetId"
     where
       (
-        (
-          "previous"."ownerId" = $3
-          and "asset_face"."ownerId" in (
-            select
-              "member"."id"
-            from
-              "user" as "member"
-            where
-              "member"."clusterGroupId" = (
-                select
-                  "user"."clusterGroupId"
-                from
-                  "user"
-                where
-                  "user"."id" = $4
-              )
-              and "member"."clusterGroupId" != $5
-              and "member"."id" != $6
-          )
-        )
-        or (
-          "asset_face"."ownerId" = $7
-          and "previous"."ownerId" in (
-            select
-              "member"."id"
-            from
-              "user" as "member"
-            where
-              "member"."clusterGroupId" = (
-                select
-                  "user"."clusterGroupId"
-                from
-                  "user"
-                where
-                  "user"."id" = $8
-              )
-              and "member"."clusterGroupId" != $9
-              and "member"."id" != $10
-          )
-        )
+        "asset_face"."ownerId" != "previous"."ownerId"
+        or "asset_face"."assetVisibility" not in ('timeline', 'archive')
+        or "asset_face"."assetDeletedAt" is not null
+        or "asset_face"."deletedAt" is not null
       )
   ) as "previous"
 where
@@ -1446,6 +1450,115 @@ returning
   "person"."ownerId",
   "person"."personGroupId",
   "previous"."thumbnailPath"
+
+-- PersonRepository.resetInvalidFeatureFaces (for assets)
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "previous"."ownerId",
+      "previous"."personGroupId",
+      "previous"."thumbnailPath"
+    from
+      "person" as "previous"
+      inner join "asset_face" on "asset_face"."id" = "previous"."faceAssetId"
+    where
+      (
+        "asset_face"."ownerId" != "previous"."ownerId"
+        or "asset_face"."assetVisibility" not in ('timeline', 'archive')
+        or "asset_face"."assetDeletedAt" is not null
+        or "asset_face"."deletedAt" is not null
+      )
+      and "asset_face"."assetId" = any ($3::uuid[])
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.resetInvalidFeatureFaces (for user)
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "previous"."ownerId",
+      "previous"."personGroupId",
+      "previous"."thumbnailPath"
+    from
+      "person" as "previous"
+      inner join "asset_face" on "asset_face"."id" = "previous"."faceAssetId"
+    where
+      (
+        "asset_face"."ownerId" != "previous"."ownerId"
+        or "asset_face"."assetVisibility" not in ('timeline', 'archive')
+        or "asset_face"."assetDeletedAt" is not null
+        or "asset_face"."deletedAt" is not null
+      )
+      and (
+        "previous"."ownerId" = $3
+        or "asset_face"."ownerId" = $4
+      )
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "previous"."thumbnailPath"
+
+-- PersonRepository.deleteFacesOfLockedAssets
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetVisibility" = 'locked'
+  and "asset_face"."deletedAt" is null
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."facesRecognizedAt" is not null
+  and "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = 'locked'
+  )
+commit
+
+-- PersonRepository.deleteFacesOfLockedAssets (for assets)
+begin
+delete from "asset_face"
+where
+  "asset_face"."assetVisibility" = 'locked'
+  and "asset_face"."deletedAt" is null
+  and "asset_face"."assetId" = any ($1::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."facesRecognizedAt" is not null
+  and "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = 'locked'
+      and "asset"."id" = any ($2::uuid[])
+  )
+commit
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1482,6 +1595,9 @@ where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = $4
+  and "asset"."visibility" in ('timeline', 'archive')
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson
 select

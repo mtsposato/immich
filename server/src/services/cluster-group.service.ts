@@ -96,13 +96,7 @@ export class ClusterGroupService extends BaseService {
   }
 
   private async moveToClusterGroup(userId: string, clusterGroupId: string) {
-    await this.personRepository.reassignCluster({ userId, newClusterId: clusterGroupId });
-    const people = await this.personRepository.resetFeatureFacesAcrossClusterGroup({
-      userId,
-      newClusterId: clusterGroupId,
-    });
-    await this.userRepository.update(userId, { clusterGroupId });
-
+    const people = await this.personRepository.reassignCluster({ userId, newClusterId: clusterGroupId });
     if (people.length > 0) {
       await this.eventRepository.emit('PersonFeatureFaceReset', { people });
     }

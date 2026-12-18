@@ -183,6 +183,27 @@ export class PersonService extends BaseService {
 
   @OnEvent({ name: 'PersonFeatureFaceReset' })
   async onPersonFeatureFaceReset({ people }: ArgOf<'PersonFeatureFaceReset'>) {
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetLockAll({ assetIds }: ArgOf<'AssetLockAll'>) {
+    const people = await this.personRepository.resetInvalidFeatureFaces({ assetIds });
+    await this.personRepository.deleteFacesOfLockedAssets(assetIds);
+    await this.replaceFeaturePhotos(people);
+  }
+
+  @OnEvent({ name: 'AssetTrashAll' })
+  async onAssetTrashAll({ assetIds }: ArgOf<'AssetTrashAll'>) {
+    const people = await this.personRepository.resetInvalidFeatureFaces({ assetIds });
+    await this.replaceFeaturePhotos(people);
+  }
+
+  private async replaceFeaturePhotos(people: ArgOf<'PersonFeatureFaceReset'>['people']) {
+    if (people.length === 0) {
+      return;
+    }
+
     const thumbnailPaths = people.map(({ thumbnailPath }) => thumbnailPath).filter(Boolean);
     await Promise.all(thumbnailPaths.map((thumbnailPath) => this.storageRepository.unlink(thumbnailPath)));
     await this.createNewFeaturePhoto(people);
@@ -271,7 +292,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -352,6 +377,10 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    const peopleWithInvalidFeatureFaces = await this.personRepository.resetInvalidFeatureFaces();
+    await this.personRepository.deleteFacesOfLockedAssets();
+    await this.replaceFeaturePhotos(peopleWithInvalidFeatureFaces);
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
 
@@ -587,6 +616,11 @@ export class PersonService extends BaseService {
 
       if (face.sourceType !== SourceType.MachineLearning) {
         this.logger.warn(`Skipping face ${id} due to source ${face.sourceType}`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} of a locked asset`);
         return JobStatus.Skipped;
       }
 

@@ -44,7 +44,6 @@ type EventMap = {
   // cluster group events
   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
 
-  // person events
   PersonFeatureFaceReset: [{ people: { ownerId: string; personGroupId: string; thumbnailPath: string }[] }];
 
   // asset events
@@ -60,6 +59,7 @@ type EventMap = {
 
   // asset bulk events
   AssetTrashAll: [{ assetIds: string[]; userId: string }];
+  AssetLockAll: [{ assetIds: string[]; userId: string }];
   AssetDeleteAll: [{ assetIds: string[]; userId: string }];
   AssetRestoreAll: [{ assetIds: string[]; userId: string }];
 
