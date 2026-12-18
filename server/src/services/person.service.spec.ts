@@ -1,7 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BulkIdErrorReason } from 'src/dtos/asset-ids.response.dto.js';
 import { PeopleUsersUpsertType, PersonUserRole, mapFaces, mapPerson } from 'src/dtos/person.dto.js';
-import { AssetFileType, CacheControl, JobName, JobStatus, SourceType, SystemMetadataKey } from 'src/enum.js';
+import {
+  AssetFileType,
+  AssetVisibility,
+  CacheControl,
+  JobName,
+  JobStatus,
+  SourceType,
+  SystemMetadataKey,
+} from 'src/enum.js';
 import { PersonService } from 'src/services/person.service.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
@@ -643,7 +651,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -721,12 +732,56 @@ describe(PersonService.name, () => {
 
       mocks.person.getRandomFace.mockResolvedValue(AssetFaceFactory.create());
       await sut.createNewFeaturePhoto([person]);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.job.queueAll).toHaveBeenCalledWith([
         {
           name: JobName.PersonGenerateThumbnail,
           data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
         },
       ]);
+    });
+  });
+
+  describe('onClusterGroupLeave', () => {
+    it('should remove the old thumbnails and pick new feature photos', async () => {
+      const person = PersonFactory.create();
+      const face = AssetFaceFactory.create();
+      mocks.storage.unlink.mockResolvedValue();
+      mocks.person.getRandomFace.mockResolvedValue(face);
+
+      await sut.onClusterGroupLeave({
+        userId: newUuid(),
+        people: [{ ownerId: person.ownerId, personGroupId: person.personGroupId, thumbnailPath: '/old.jpeg' }],
+      });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/old.jpeg');
+      expect(mocks.person.update).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+        faceAssetId: face.id,
+      });
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
+        },
+      ]);
+    });
+
+    it('should not unlink an empty thumbnail path', async () => {
+      const person = PersonFactory.create();
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.onClusterGroupLeave({
+        userId: newUuid(),
+        people: [{ ownerId: person.ownerId, personGroupId: person.personGroupId, thumbnailPath: '' }],
+      });
+
+      expect(mocks.storage.unlink).not.toHaveBeenCalled();
+      expect(mocks.person.update).not.toHaveBeenCalled();
     });
   });
 
@@ -1106,6 +1161,17 @@ describe(PersonService.name, () => {
       const asset = AssetFactory.from().exif().build();
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
       await sut.handleDetectFaces({ id: asset.id });
+      expect(mocks.machineLearning.detectFaces).not.toHaveBeenCalled();
+    });
+
+    it('should skip a locked asset', async () => {
+      const asset = AssetFactory.from({ visibility: AssetVisibility.Locked })
+        .file({ type: AssetFileType.Preview })
+        .exif()
+        .build();
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+
+      await expect(sut.handleDetectFaces({ id: asset.id })).resolves.toBe(JobStatus.Skipped);
       expect(mocks.machineLearning.detectFaces).not.toHaveBeenCalled();
     });
 

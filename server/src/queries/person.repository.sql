@@ -1163,6 +1163,36 @@ from
   "mapping"
 commit
 
+-- PersonRepository.clearFeatureFacesCrossingOwner
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "featured"."ownerId",
+      "featured"."personGroupId",
+      "featured"."thumbnailPath"
+    from
+      "person" as "featured"
+      inner join "asset_face" on "asset_face"."id" = "featured"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset"."ownerId" != "featured"."ownerId"
+      and (
+        "featured"."ownerId" = $3
+        or "asset"."ownerId" = $4
+      )
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
+
 -- PersonRepository.createGroups
 insert into
   "person_group" (
@@ -1373,10 +1403,14 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $2
+  and "asset"."visibility" in ($3, $4)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getLatestFaceDate
 select
