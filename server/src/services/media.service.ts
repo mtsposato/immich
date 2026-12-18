@@ -93,7 +93,7 @@ export class MediaService extends BaseService {
       for (const person of people) {
         const { ownerId, personGroupId } = person;
         if (!person.faceAssetId) {
-          const face = await this.personRepository.getRandomFace(personGroupId);
+          const face = await this.personRepository.getRandomFace({ ownerId, personGroupId });
           if (!face) {
             continue;
           }
