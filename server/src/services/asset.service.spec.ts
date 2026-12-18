@@ -400,6 +400,19 @@ describe(AssetService.name, () => {
       });
     });
 
+    it('should emit an event when the visibility changes', async () => {
+      const auth = AuthFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1', 'asset-2']));
+
+      await sut.updateAll(auth, { ids: ['asset-1', 'asset-2'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.event.emit).toHaveBeenCalledWith('AssetVisibilityUpdate', {
+        assetIds: ['asset-1', 'asset-2'],
+        userId: auth.user.id,
+        visibility: AssetVisibility.Locked,
+      });
+    });
+
     it('should emit a websocket event if a sidecar write is not necessary', async () => {
       const auth = AuthFactory.create();
       const asset1 = AssetFactory.from().owner(auth.user).build();

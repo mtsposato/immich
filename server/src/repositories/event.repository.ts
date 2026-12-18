@@ -6,9 +6,18 @@ import { Asset } from 'src/database.js';
 import { EventConfig } from 'src/decorators.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import { SystemConfig } from 'src/dtos/config.dto.js';
-import { ImmichWorker, JobStatus, MetadataKey, QueueName, UserAvatarColor, UserStatus } from 'src/enum.js';
+import {
+  AssetVisibility,
+  ImmichWorker,
+  JobStatus,
+  MetadataKey,
+  QueueName,
+  UserAvatarColor,
+  UserStatus,
+} from 'src/enum.js';
 import { ConfigRepository } from 'src/repositories/config.repository.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
+import type { FeatureFaceReset } from 'src/repositories/person.repository.js';
 import type { JobItem, JobSource, UploadFile } from 'src/types.js';
 
 type EmitHandlers = Partial<{ [T in EmitEvent]: Array<EventItem<T>> }>;
@@ -43,7 +52,7 @@ type EventMap = {
 
   // cluster group events
   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
-  PersonFeatureFaceReset: [{ people: { ownerId: string; personGroupId: string; thumbnailPath: string }[] }];
+  PersonFeatureFaceReset: [{ people: FeatureFaceReset[] }];
 
   // asset events
   AssetCreate: [{ asset: Pick<Asset, 'id' | 'ownerId'>; file?: UploadFile }];
@@ -53,6 +62,7 @@ type EventMap = {
   AssetShow: [{ assetId: string; userId: string }];
   AssetTrash: [{ assetId: string; userId: string }];
   AssetDelete: [{ assetId: string; userId: string }];
+  AssetVisibilityUpdate: [{ assetIds: string[]; userId: string; visibility: AssetVisibility }];
   AssetMetadataExtracted: [{ assetId: string; userId: string; source?: JobSource }];
   AssetOcrExtracted: [{ assetId: string; userId: string }];
 

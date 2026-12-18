@@ -8,6 +8,7 @@ import {
 } from 'src/dtos/cluster-group.dto.js';
 import { UserResponseDto, mapUser } from 'src/dtos/user.dto.js';
 import { JobName, Permission } from 'src/enum.js';
+import { FeatureFaceReset } from 'src/repositories/person.repository.js';
 import { BaseService } from 'src/services/base.service.js';
 import { findOrFail } from 'src/utils/misc.js';
 
@@ -62,9 +63,12 @@ export class ClusterGroupService extends BaseService {
 
     const request = await findOrFail(() => this.clusterGroupRepository.getRequest(id), 'Request');
 
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
-    await this.resetFeatureFacesFromAssetsOf(auth.user.id);
+    const people = await this.personRepository.reassignCluster({
+      userId: auth.user.id,
+      newClusterId: request.clusterGroupId,
+    });
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
+    await this.onFeatureFacesReset(people);
     await this.clusterGroupRepository.deleteRequest(request.id);
   }
 
@@ -94,13 +98,12 @@ export class ClusterGroupService extends BaseService {
     }
 
     const clusterGroup = await this.clusterGroupRepository.create();
-    await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
-    await this.resetFeatureFacesFromAssetsOf(auth.user.id);
+    const people = await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
+    await this.onFeatureFacesReset(people);
   }
 
-  private async resetFeatureFacesFromAssetsOf(userId: string) {
-    const people = await this.personRepository.resetFeatureFacesFromAssetsOf(userId);
+  private async onFeatureFacesReset(people: FeatureFaceReset[]) {
     if (people.length > 0) {
       await this.eventRepository.emit('PersonFeatureFaceReset', { people });
     }

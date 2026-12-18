@@ -1,7 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BulkIdErrorReason } from 'src/dtos/asset-ids.response.dto.js';
 import { PeopleUsersUpsertType, PersonUserRole, mapFaces, mapPerson } from 'src/dtos/person.dto.js';
-import { AssetFileType, CacheControl, JobName, JobStatus, SourceType, SystemMetadataKey } from 'src/enum.js';
+import {
+  AssetFileType,
+  AssetVisibility,
+  CacheControl,
+  JobName,
+  JobStatus,
+  SourceType,
+  SystemMetadataKey,
+} from 'src/enum.js';
 import { PersonService } from 'src/services/person.service.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
@@ -849,6 +857,54 @@ describe(PersonService.name, () => {
     });
   });
 
+  describe('onAssetVisibilityUpdate', () => {
+    it('should remove the faces of locked assets and replace the feature photos they were used for', async () => {
+      const { ownerId, personGroupId } = PersonFactory.create();
+      mocks.person.removeFacesFromAssets.mockResolvedValue([
+        { ownerId, personGroupId, thumbnailPath: '/thumbnails/person.jpeg' },
+      ]);
+      mocks.person.getRandomFace.mockResolvedValue(undefined);
+
+      await sut.onAssetVisibilityUpdate({
+        assetIds: ['asset-1'],
+        userId: ownerId,
+        visibility: AssetVisibility.Locked,
+      });
+
+      expect(mocks.person.removeFacesFromAssets).toHaveBeenCalledWith(['asset-1']);
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbnails/person.jpeg');
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+      expect(mocks.assetJob.getIdsWithoutFaceDetection).not.toHaveBeenCalled();
+    });
+
+    it('should queue face detection for unlocked assets that were not analysed yet', async () => {
+      mocks.assetJob.getIdsWithoutFaceDetection.mockResolvedValue([{ id: 'asset-1' }]);
+
+      await sut.onAssetVisibilityUpdate({
+        assetIds: ['asset-1', 'asset-2'],
+        userId: 'user-1',
+        visibility: AssetVisibility.Timeline,
+      });
+
+      expect(mocks.person.removeFacesFromAssets).not.toHaveBeenCalled();
+      expect(mocks.assetJob.getIdsWithoutFaceDetection).toHaveBeenCalledWith(['asset-1', 'asset-2']);
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([{ name: JobName.AssetDetectFaces, data: { id: 'asset-1' } }]);
+    });
+
+    it('should not queue face detection when facial recognition is disabled', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
+
+      await sut.onAssetVisibilityUpdate({
+        assetIds: ['asset-1'],
+        userId: 'user-1',
+        visibility: AssetVisibility.Timeline,
+      });
+
+      expect(mocks.assetJob.getIdsWithoutFaceDetection).not.toHaveBeenCalled();
+      expect(mocks.job.queueAll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleQueueDetectFaces', () => {
     it('should skip if machine learning is disabled', async () => {
       mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
@@ -1387,6 +1443,18 @@ describe(PersonService.name, () => {
 
       expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Failed);
 
+      expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
+      expect(mocks.person.create).not.toHaveBeenCalled();
+    });
+
+    it('should skip a face of a locked asset', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const face = AssetFaceFactory.create({ assetId: asset.id });
+      mocks.person.getFaceForFacialRecognitionJob.mockResolvedValue(getForFacialRecognitionJob(face, asset));
+
+      expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Skipped);
+
+      expect(mocks.search.searchFaces).not.toHaveBeenCalled();
       expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
       expect(mocks.person.create).not.toHaveBeenCalled();
     });

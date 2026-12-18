@@ -1,9 +1,9 @@
 import { NotFoundException } from '@nestjs/common';
-import { Kysely } from 'kysely';
+import { Kysely, sql } from 'kysely';
 import { DateTime } from 'luxon';
 import { AssetEditAction, MirrorAxis } from 'src/dtos/editing.dto.js';
 import { AssetFaceCreateDto, PersonSearchDto, PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, JobName } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, JobName } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
@@ -1530,6 +1530,60 @@ describe(PersonService.name, () => {
       await expect(sut.getUsersForPeople(otherAuth, {})).resolves.toEqual([
         expect.objectContaining({ personId: person.personGroupId, sharedWithId: sharedWith.id }),
       ]);
+    });
+  });
+
+  describe('onAssetVisibilityUpdate', () => {
+    it('should remove the face data of a locked asset and replace the feature photos it was used for', async () => {
+      const { sut, ctx } = setup();
+      ctx.getMock(StorageRepository).unlink.mockResolvedValue();
+      ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+      const { user } = await ctx.newUser();
+      const { user: member } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+      const { asset: locked } = await ctx.newAsset({ ownerId: user.id });
+      const { asset: visible } = await ctx.newAsset({ ownerId: user.id });
+      await ctx.newJobStatus({ assetId: locked.id });
+      const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbnails/user.jpeg' });
+      const { personGroupId } = person;
+      await ctx.newPerson({ ownerId: member.id, personGroupId, thumbnailPath: '/thumbnails/member.jpeg' });
+      const { assetFace: lockedFace } = await ctx.newAssetFace({ assetId: locked.id, personGroupId });
+      const { assetFace: visibleFace } = await ctx.newAssetFace({ assetId: visible.id, personGroupId });
+      await ctx.database.updateTable('person').set({ faceAssetId: lockedFace.id }).execute();
+      await ctx.database
+        .updateTable('asset')
+        .set({ visibility: AssetVisibility.Locked })
+        .where('id', '=', locked.id)
+        .execute();
+
+      await sut.onAssetVisibilityUpdate({
+        assetIds: [locked.id],
+        userId: user.id,
+        visibility: AssetVisibility.Locked,
+      });
+
+      await expect(
+        ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', locked.id).execute(),
+      ).resolves.toEqual([]);
+      await expect(
+        ctx.database
+          .selectFrom('asset_job_status')
+          .select('facesRecognizedAt')
+          .where('assetId', '=', locked.id)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ facesRecognizedAt: null });
+      await expect(
+        ctx.database
+          .selectFrom('person')
+          .select(['ownerId', 'faceAssetId'])
+          .where('personGroupId', '=', personGroupId)
+          .orderBy('ownerId', sql`= ${user.id} desc`)
+          .execute(),
+      ).resolves.toEqual([
+        { ownerId: user.id, faceAssetId: visibleFace.id },
+        { ownerId: member.id, faceAssetId: null },
+      ]);
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbnails/user.jpeg');
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbnails/member.jpeg');
     });
   });
 });

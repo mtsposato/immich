@@ -87,6 +87,7 @@ where
   and "user"."clusterGroupId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" != $3
 
 -- PersonRepository.forBirthdayMemories
 select
@@ -1101,6 +1102,39 @@ returning
 
 -- PersonRepository.reassignCluster
 begin
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        (
+          "asset"."ownerId" = $3
+          and "person"."ownerId" != $4
+        )
+        or (
+          "person"."ownerId" = $5
+          and "asset"."ownerId" != $6
+        )
+      )
+  ) as "previous"
+where
+  "person"."ownerId" = "previous"."ownerId"
+  and "person"."personGroupId" = "previous"."personGroupId"
+returning
+  "previous"."ownerId",
+  "previous"."personGroupId",
+  "previous"."thumbnailPath"
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1382,7 +1416,8 @@ where
   and "asset"."visibility" in ($3, $4)
   and "asset"."deletedAt" is null
 
--- PersonRepository.resetFeatureFacesFromAssetsOf
+-- PersonRepository.removeFacesFromAssets
+begin
 update "person"
 set
   "faceAssetId" = $1,
@@ -1398,8 +1433,7 @@ from
       inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
       inner join "asset" on "asset"."id" = "asset_face"."assetId"
     where
-      "asset"."ownerId" = $3
-      and "person"."ownerId" != $4
+      "asset_face"."assetId" in ($3)
   ) as "previous"
 where
   "person"."ownerId" = "previous"."ownerId"
@@ -1408,6 +1442,15 @@ returning
   "previous"."ownerId",
   "previous"."personGroupId",
   "previous"."thumbnailPath"
+delete from "asset_face"
+where
+  "asset_face"."assetId" in ($1)
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."assetId" in ($2)
+commit
 
 -- PersonRepository.getLatestFaceDate
 select

@@ -947,6 +947,18 @@ where
       and "asset_file"."type" = $1
   )
 
+-- AssetJobRepository.getIdsWithoutFaceDetection
+select
+  "asset"."id"
+from
+  "asset"
+  inner join "asset_job_status" on "asset_job_status"."assetId" = "asset"."id"
+where
+  "asset"."id" in ($1)
+  and "asset_job_status"."facesRecognizedAt" is null
+  and "asset"."visibility" in ($2, $3)
+  and "asset"."deletedAt" is null
+
 -- AssetJobRepository.streamForDetectFacesJob
 select
   "asset"."id"

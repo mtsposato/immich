@@ -269,6 +269,33 @@ describe(ClusterGroupService.name, () => {
       });
     });
 
+    it("should reset the leaving user's feature photos that come from other members' assets", async () => {
+      const { sut, ctx } = setup();
+      const { user: owner } = await ctx.newUser();
+      const { user: leaver } = await ctx.newUser({ clusterGroupId: owner.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: owner.id });
+      await ctx.newPerson({
+        ownerId: leaver.id,
+        personGroupId: person.personGroupId,
+        thumbnailPath: '/thumbnails/leaver.jpeg',
+      });
+      const { asset } = await ctx.newAsset({ ownerId: owner.id });
+      const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: assetFace.id })
+        .where('ownerId', '=', leaver.id)
+        .execute();
+
+      await sut.leave(factory.auth({ user: leaver }), owner.clusterGroupId);
+
+      const [leaverPerson] = await getPeople(ctx, leaver.id);
+      expect(leaverPerson).toEqual(expect.objectContaining({ faceAssetId: null, thumbnailPath: '' }));
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFaceReset', {
+        people: [{ ownerId: leaver.id, personGroupId: person.personGroupId, thumbnailPath: '/thumbnails/leaver.jpeg' }],
+      });
+    });
+
     it('should reject a cluster group the user is not a member of', async () => {
       const { sut, ctx } = setup();
       const { user } = await ctx.newUser();

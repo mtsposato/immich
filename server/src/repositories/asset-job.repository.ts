@@ -3,7 +3,7 @@ import { sql, type Kysely } from 'kysely';
 import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
 import { InjectKysely } from 'nestjs-kysely';
 import { columns } from 'src/database.js';
-import { DummyValue, GenerateSql } from 'src/decorators.js';
+import { ChunkedArray, DummyValue, GenerateSql } from 'src/decorators.js';
 import { AssetFileType, AssetStatus, AssetType, AssetVisibility } from 'src/enum.js';
 import { DB } from 'src/schema/index.js';
 import {
@@ -440,6 +440,24 @@ export class AssetJobRepository {
         ),
       )
       .stream();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  @ChunkedArray()
+  getIdsWithoutFaceDetection(ids: string[]) {
+    if (ids.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.db
+      .selectFrom('asset')
+      .innerJoin('asset_job_status', 'asset_job_status.assetId', 'asset.id')
+      .select('asset.id')
+      .where('asset.id', 'in', ids)
+      .where('asset_job_status.facesRecognizedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
+      .where('asset.deletedAt', 'is', null)
+      .execute();
   }
 
   @GenerateSql({ params: [], stream: true })

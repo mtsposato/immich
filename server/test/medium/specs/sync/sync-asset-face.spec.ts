@@ -301,6 +301,15 @@ describe(SyncEntityType.AssetFaceV3, () => {
     await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
   });
 
+  it('should not sync an asset face of a locked asset belonging to another user in the same cluster group', async () => {
+    const { auth, user, ctx } = await setup();
+    const { user: user2 } = await ctx.newUser({ clusterGroupId: user.clusterGroupId });
+    const { asset } = await ctx.newAsset({ ownerId: user2.id, visibility: AssetVisibility.Locked });
+    await ctx.newAssetFace({ assetId: asset.id });
+
+    await ctx.assertSyncIsComplete(auth, [SyncRequestType.AssetFacesV3]);
+  });
+
   it('should detect and sync an updated asset face for another user in the same cluster group', async () => {
     const { auth, user, ctx } = await setup();
     const personRepo = ctx.get(PersonRepository);

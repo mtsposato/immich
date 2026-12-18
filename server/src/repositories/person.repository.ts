@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import {
   expressionBuilder,
   sql,
+  type Expression,
   type ExpressionBuilder,
   type Insertable,
   type Kysely,
@@ -97,6 +98,8 @@ export type GetFacesOptions = WithPersonOptions & { isVisible?: boolean };
 export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
+
+export type FeatureFaceReset = PersonId & { thumbnailPath: string };
 
 export type WithPersonOptions = {
   /** whose version of the person to select */
@@ -318,6 +321,7 @@ export class PersonRepository {
       )
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '!=', AssetVisibility.Locked)
       .stream();
   }
 
@@ -705,8 +709,15 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<FeatureFaceReset[]> {
+    return this.db.transaction().execute(async (trx) => {
+      const people = await this.resetFeatureFaces(trx, (eb) =>
+        eb.or([
+          eb.and([eb('asset.ownerId', '=', userId), eb('person.ownerId', '!=', userId)]),
+          eb.and([eb('person.ownerId', '=', userId), eb('asset.ownerId', '!=', userId)]),
+        ]),
+      );
+
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -760,7 +771,7 @@ export class PersonRepository {
         .execute();
 
       if (mapping.length === 0) {
-        return;
+        return people;
       }
 
       const oldIds = mapping.map(({ oldId }) => oldId);
@@ -794,6 +805,8 @@ export class PersonRepository {
           ),
         )
         .execute();
+
+      return people;
     });
   }
 
@@ -933,9 +946,32 @@ export class PersonRepository {
       .executeTakeFirst();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  resetFeatureFacesFromAssetsOf(assetOwnerId: string) {
-    return this.db
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  @ChunkedArray()
+  async removeFacesFromAssets(assetIds: string[]): Promise<FeatureFaceReset[]> {
+    if (assetIds.length === 0) {
+      return [];
+    }
+
+    return this.db.transaction().execute(async (trx) => {
+      const people = await this.resetFeatureFaces(trx, (eb) => eb('asset_face.assetId', 'in', assetIds));
+
+      await trx.deleteFrom('asset_face').where('asset_face.assetId', 'in', assetIds).execute();
+      await trx
+        .updateTable('asset_job_status')
+        .set({ facesRecognizedAt: null })
+        .where('asset_job_status.assetId', 'in', assetIds)
+        .execute();
+
+      return people;
+    });
+  }
+
+  private resetFeatureFaces(
+    trx: Kysely<DB>,
+    filter: (eb: ExpressionBuilder<DB, 'person' | 'asset_face' | 'asset'>) => Expression<SqlBool>,
+  ): Promise<FeatureFaceReset[]> {
+    return trx
       .updateTable('person')
       .from((eb) =>
         eb
@@ -943,8 +979,7 @@ export class PersonRepository {
           .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
           .innerJoin('asset', 'asset.id', 'asset_face.assetId')
           .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
-          .where('asset.ownerId', '=', assetOwnerId)
-          .where('person.ownerId', '!=', assetOwnerId)
+          .where(filter)
           .as('previous'),
       )
       .set({ faceAssetId: null, thumbnailPath: '' })

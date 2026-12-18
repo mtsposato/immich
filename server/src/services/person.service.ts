@@ -191,6 +191,23 @@ export class PersonService extends BaseService {
     await this.createNewFeaturePhoto(people.map(({ ownerId, personGroupId }) => ({ ownerId, personGroupId })));
   }
 
+  @OnEvent({ name: 'AssetVisibilityUpdate' })
+  async onAssetVisibilityUpdate({ assetIds, visibility }: ArgOf<'AssetVisibilityUpdate'>) {
+    if (visibility === AssetVisibility.Locked) {
+      const people = await this.personRepository.removeFacesFromAssets(assetIds);
+      await this.onPersonFeatureFaceReset({ people });
+      return;
+    }
+
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    const assets = await this.assetJobRepository.getIdsWithoutFaceDetection(assetIds);
+    await this.jobRepository.queueAll(assets.map(({ id }) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
   async getById(auth: AuthDto, personGroupId: string): Promise<PersonResponseDto> {
     await this.requirePersonAccess({
       auth,
@@ -590,6 +607,10 @@ export class PersonService extends BaseService {
 
       if (face.sourceType !== SourceType.MachineLearning) {
         this.logger.warn(`Skipping face ${id} due to source ${face.sourceType}`);
+        return JobStatus.Skipped;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
         return JobStatus.Skipped;
       }
 
