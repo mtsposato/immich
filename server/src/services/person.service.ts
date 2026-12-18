@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { StorageCore } from 'src/cores/storage.core.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,6 +42,7 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
 import { PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
@@ -443,7 +445,6 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
-
       //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
       this.logger.log(`ML workflow ended for asset ${id}`);
     }
@@ -582,6 +583,11 @@ export class PersonService extends BaseService {
         return JobStatus.Skipped;
       }
 
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} of a locked asset`);
+        return JobStatus.Skipped;
+      }
+
       if (!face.faceSearch?.embedding) {
         this.logger.warn(`Face ${id} does not have an embedding`);
         return JobStatus.Failed;
@@ -657,6 +663,22 @@ export class PersonService extends BaseService {
 
       return JobStatus.Success;
     });
+  }
+
+  @OnEvent({ name: 'PersonFeatureFacesReset' })
+  async onPersonFeatureFacesReset({ people }: ArgOf<'PersonFeatureFacesReset'>) {
+    const jobs: JobItem[] = [];
+    for (const { ownerId, personGroupId, faceAssetId } of people) {
+      if (faceAssetId) {
+        jobs.push({ name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } });
+      } else {
+        await this.storageRepository.unlink(StorageCore.getPersonThumbnailPath({ ownerId, personGroupId }));
+      }
+    }
+
+    if (jobs.length > 0) {
+      await this.jobRepository.queueAll(jobs);
+    }
   }
 
   @OnJob({ name: JobName.PersonFileMigration, queue: QueueName.Migration })

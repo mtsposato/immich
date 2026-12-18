@@ -834,6 +834,8 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset"."ownerId" = "person"."ownerId"
+  and "asset"."visibility" not in ($3, $4)
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1161,6 +1163,46 @@ select
   "mapping"."newId"
 from
   "mapping"
+update "person"
+set
+  "faceAssetId" = (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset_face"."personGroupId" = "person"."personGroupId"
+      and "asset"."ownerId" = "person"."ownerId"
+      and "asset_face"."deletedAt" is null
+      and "asset_face"."isVisible" is true
+      and "asset"."deletedAt" is null
+      and "asset"."visibility" not in ($1, $2)
+    limit
+      $3
+  ),
+  "thumbnailPath" = $4
+where
+  "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        "asset"."ownerId" != "person"."ownerId"
+        or "asset"."visibility" in ($5, $6)
+      )
+      and (
+        "person"."ownerId" = $7
+        or "asset"."ownerId" = $8
+      )
+  )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."faceAssetId"
 commit
 
 -- PersonRepository.createGroups
@@ -1373,10 +1415,53 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $2
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" not in ($3, $4)
+
+-- PersonRepository.replaceFeatureFacesOfAssets
+update "person"
+set
+  "faceAssetId" = (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset_face"."personGroupId" = "person"."personGroupId"
+      and "asset"."ownerId" = "person"."ownerId"
+      and "asset_face"."deletedAt" is null
+      and "asset_face"."isVisible" is true
+      and "asset"."deletedAt" is null
+      and "asset"."visibility" not in ($1, $2)
+    limit
+      $3
+  ),
+  "thumbnailPath" = $4
+where
+  "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        "asset"."ownerId" != "person"."ownerId"
+        or "asset"."visibility" in ($5, $6)
+      )
+      and "asset"."id" = any ($7::uuid[])
+  )
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."faceAssetId"
 
 -- PersonRepository.getLatestFaceDate
 select

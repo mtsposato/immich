@@ -195,6 +195,19 @@ describe(AssetService.name, () => {
       );
     });
 
+    it('should reset feature faces when the asset is locked', async () => {
+      const asset = AssetFactory.create();
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
+      mocks.asset.getById.mockResolvedValue(getForAsset(asset));
+      mocks.asset.update.mockResolvedValue(getForAsset(asset));
+      mocks.person.replaceFeatureFacesOfAssets.mockResolvedValue([]);
+
+      await sut.update(authStub.admin, asset.id, { visibility: AssetVisibility.Locked });
+
+      expect(mocks.person.replaceFeatureFacesOfAssets).toHaveBeenCalledWith([asset.id]);
+      expect(mocks.event.emit).not.toHaveBeenCalledWith('PersonFeatureFacesReset', expect.anything());
+    });
+
     it('should update the exif description', async () => {
       const asset = AssetFactory.create();
       mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set([asset.id]));
@@ -398,6 +411,19 @@ describe(AssetService.name, () => {
       expect(mocks.asset.updateAll).toHaveBeenCalledWith(['asset-1', 'asset-2'], {
         visibility: AssetVisibility.Archive,
       });
+    });
+
+    it('should reset feature faces when assets are locked', async () => {
+      const auth = AuthFactory.create();
+      const people = [{ ownerId: auth.user.id, personGroupId: newUuid(), faceAssetId: null }];
+      mocks.access.asset.checkOwnerAccess.mockResolvedValue(new Set(['asset-1']));
+      mocks.person.replaceFeatureFacesOfAssets.mockResolvedValue(people);
+      mocks.event.emit.mockResolvedValue();
+
+      await sut.updateAll(auth, { ids: ['asset-1'], visibility: AssetVisibility.Locked });
+
+      expect(mocks.person.replaceFeatureFacesOfAssets).toHaveBeenCalledWith(['asset-1']);
+      expect(mocks.event.emit).toHaveBeenCalledWith('PersonFeatureFacesReset', { people });
     });
 
     it('should emit a websocket event if a sidecar write is not necessary', async () => {

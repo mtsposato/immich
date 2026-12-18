@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { StorageCore } from 'src/cores/storage.core.js';
 import { BulkIdErrorReason } from 'src/dtos/asset-ids.response.dto.js';
 import { PeopleUsersUpsertType, PersonUserRole, mapFaces, mapPerson } from 'src/dtos/person.dto.js';
 import {
@@ -741,6 +742,31 @@ describe(PersonService.name, () => {
     });
   });
 
+  describe('onPersonFeatureFacesReset', () => {
+    it('should regenerate the thumbnail of people with a new feature face', async () => {
+      const person = PersonFactory.create();
+
+      await sut.onPersonFeatureFacesReset({ people: [{ ...person, faceAssetId: newUuid() }] });
+
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
+        },
+      ]);
+      expect(mocks.storage.unlink).not.toHaveBeenCalled();
+    });
+
+    it('should delete the thumbnail of people without a feature face', async () => {
+      const person = PersonFactory.create();
+
+      await sut.onPersonFeatureFacesReset({ people: [{ ...person, faceAssetId: null }] });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith(StorageCore.getPersonThumbnailPath(person));
+      expect(mocks.job.queueAll).not.toHaveBeenCalled();
+    });
+  });
+
   describe('reassignFacesById', () => {
     it('should create a new person', async () => {
       const auth = AuthFactory.create();
@@ -1384,6 +1410,17 @@ describe(PersonService.name, () => {
       expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Skipped);
 
       expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
+      expect(mocks.person.create).not.toHaveBeenCalled();
+    });
+
+    it('should skip faces of locked assets', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const face = AssetFaceFactory.create({ assetId: asset.id });
+      mocks.person.getFaceForFacialRecognitionJob.mockResolvedValue(getForFacialRecognitionJob(face, asset));
+
+      expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Skipped);
+
+      expect(mocks.search.searchFaces).not.toHaveBeenCalled();
       expect(mocks.person.create).not.toHaveBeenCalled();
     });
 

@@ -98,6 +98,10 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type ResetFeatureFace = PersonId & { faceAssetId: string | null };
+
+type FeatureFaceScope = { userId?: string; assetIds?: string[] };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -576,6 +580,8 @@ export class PersonRepository {
       .where('person.ownerId', '=', ownerId)
       .where('person.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
+      .whereRef('asset.ownerId', '=', 'person.ownerId')
+      .where('asset.visibility', 'not in', [AssetVisibility.Hidden, AssetVisibility.Locked])
       .executeTakeFirst();
   }
 
@@ -705,8 +711,8 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<ResetFeatureFace[]> {
+    return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -760,7 +766,7 @@ export class PersonRepository {
         .execute();
 
       if (mapping.length === 0) {
-        return;
+        return this.replaceInvalidFeatureFaces(trx, { userId });
       }
 
       const oldIds = mapping.map(({ oldId }) => oldId);
@@ -794,6 +800,8 @@ export class PersonRepository {
           ),
         )
         .execute();
+
+      return this.replaceInvalidFeatureFaces(trx, { userId });
     });
   }
 
@@ -923,9 +931,18 @@ export class PersonRepository {
     return this.featureFaceCandidates({ ownerId, personGroupId }).selectAll('asset_face').executeTakeFirst();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  async replaceFeatureFacesOfOtherOwners(userId: string): Promise<void> {
-    await this.db
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  @ChunkedArray()
+  replaceFeatureFacesOfAssets(assetIds: string[]): Promise<ResetFeatureFace[]> {
+    if (assetIds.length === 0) {
+      return Promise.resolve([]);
+    }
+
+    return this.replaceInvalidFeatureFaces(this.db, { assetIds });
+  }
+
+  private replaceInvalidFeatureFaces(db: Kysely<DB>, scope: FeatureFaceScope): Promise<ResetFeatureFace[]> {
+    return db
       .updateTable('person')
       .set((eb) => ({
         faceAssetId: eb
@@ -941,14 +958,25 @@ export class PersonRepository {
           .limit(1),
         thumbnailPath: '',
       }))
-      .where('person.ownerId', '!=', userId)
       .where('person.faceAssetId', 'in', (eb) =>
         eb
           .selectFrom('asset_face')
           .innerJoin('asset', 'asset.id', 'asset_face.assetId')
           .select('asset_face.id')
-          .where('asset.ownerId', '=', userId),
+          .where((eb) =>
+            eb.or([
+              eb('asset.ownerId', '!=', eb.ref('person.ownerId')),
+              eb('asset.visibility', 'in', [AssetVisibility.Hidden, AssetVisibility.Locked]),
+            ]),
+          )
+          .$if(!!scope.assetIds, (qb) => qb.where('asset.id', '=', anyUuid(scope.assetIds!)))
+          .$if(!!scope.userId, (qb) =>
+            qb.where((eb) =>
+              eb.or([eb('person.ownerId', '=', scope.userId!), eb('asset.ownerId', '=', scope.userId!)]),
+            ),
+          ),
       )
+      .returning(['person.ownerId', 'person.personGroupId', 'person.faceAssetId'])
       .execute();
   }
 

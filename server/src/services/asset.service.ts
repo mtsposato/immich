@@ -104,6 +104,10 @@ export class AssetService extends BaseService {
 
     const asset = await this.assetRepository.update({ id, ...rest });
 
+    if (rest.visibility === AssetVisibility.Locked) {
+      await this.resetFeatureFacesOfAssets([id]);
+    }
+
     if (previousMotion && asset) {
       await onAfterUnlink(repos, {
         userId: auth.user.id,
@@ -174,6 +178,7 @@ export class AssetService extends BaseService {
 
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
+      await this.resetFeatureFacesOfAssets(ids);
     }
 
     if (shouldWriteSidecar) {
@@ -183,6 +188,13 @@ export class AssetService extends BaseService {
       for (const asset of assets) {
         this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
       }
+    }
+  }
+
+  private async resetFeatureFacesOfAssets(assetIds: string[]) {
+    const people = await this.personRepository.replaceFeatureFacesOfAssets(assetIds);
+    if (people.length > 0) {
+      await this.eventRepository.emit('PersonFeatureFacesReset', { people });
     }
   }
 

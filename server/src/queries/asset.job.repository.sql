@@ -964,6 +964,7 @@ where
       "assetId" = "asset"."id"
       and "asset_file"."type" = $2
   )
+  and "asset"."visibility" != $3
 order by
   "asset"."fileCreatedAt" desc
 
