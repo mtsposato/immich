@@ -1390,11 +1390,17 @@ where
   "asset_face"."id" = $1
 
 -- PersonRepository.softDeleteAssetFaces
+begin
 update "asset_face"
 set
-  "deletedAt" = $1
+  "deletedAt" = $1,
+  "personGroupId" = $2
 where
-  "asset_face"."id" = $2
+  "asset_face"."id" = $3
+delete from "face_search"
+where
+  "face_search"."faceId" = $1
+commit
 
 -- PersonRepository.getForFeatureFaceUpdate
 select
