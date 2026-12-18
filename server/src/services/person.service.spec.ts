@@ -643,7 +643,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -727,6 +730,37 @@ describe(PersonService.name, () => {
           data: { ownerId: person.ownerId, personGroupId: person.personGroupId },
         },
       ]);
+    });
+  });
+
+  describe('onPersonFeaturePhotoReset', () => {
+    it('should remove the previous thumbnail and pick a new feature photo from the owner', async () => {
+      const person = PersonFactory.create({ thumbnailPath: '/path/to/thumbnail.jpg' });
+      const face = AssetFaceFactory.create({ personGroupId: person.personGroupId });
+      const { ownerId, personGroupId } = person;
+
+      mocks.person.getRandomFace.mockResolvedValue(face);
+      await sut.onPersonFeaturePhotoReset({
+        people: [{ ownerId, personGroupId, previousThumbnailPath: person.thumbnailPath }],
+      });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith(person.thumbnailPath);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({ ownerId, personGroupId });
+      expect(mocks.person.update).toHaveBeenCalledWith({ ownerId, personGroupId, faceAssetId: face.id });
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } },
+      ]);
+    });
+
+    it('should not unlink anything when there was no previous thumbnail', async () => {
+      const { ownerId, personGroupId } = PersonFactory.create();
+
+      mocks.person.getRandomFace.mockResolvedValue(void 0);
+      await sut.onPersonFeaturePhotoReset({ people: [{ ownerId, personGroupId, previousThumbnailPath: '' }] });
+
+      expect(mocks.storage.unlink).not.toHaveBeenCalled();
+      expect(mocks.person.update).not.toHaveBeenCalled();
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([]);
     });
   });
 

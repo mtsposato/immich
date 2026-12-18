@@ -422,6 +422,79 @@ describe(ClusterGroupService.name, () => {
         ]),
       );
     });
+
+    it("should reset feature photos that show the other user's faces", async () => {
+      const { sut, ctx } = setup(await getKyselyDB());
+      const { user: user1 } = await ctx.newUser();
+      const { user: user2 } = await ctx.newUser();
+      const clusterGroupId = await getClusterGroupId(ctx, user1.id);
+
+      const { value: request } = await sut.createRequest(factory.auth({ user: user1 }), clusterGroupId, {
+        userId: user2.id,
+      });
+      await sut.acceptRequest(factory.auth({ user: user2 }), request.id);
+
+      const { person: shared1 } = await ctx.newPerson({ ownerId: user1.id });
+      await ctx.newPerson({ ownerId: user2.id, personGroupId: shared1.personGroupId });
+      const { person: only1 } = await ctx.newPerson({ ownerId: user1.id });
+
+      const { asset: asset1 } = await ctx.newAsset({ ownerId: user1.id });
+      const { asset: asset2 } = await ctx.newAsset({ ownerId: user2.id });
+      const { assetFace: sharedFace1 } = await ctx.newAssetFace({
+        assetId: asset1.id,
+        personGroupId: shared1.personGroupId,
+      });
+      const { assetFace: sharedFace2 } = await ctx.newAssetFace({
+        assetId: asset2.id,
+        personGroupId: shared1.personGroupId,
+      });
+      const { assetFace: onlyFace1 } = await ctx.newAssetFace({
+        assetId: asset1.id,
+        personGroupId: only1.personGroupId,
+      });
+
+      const setFeaturePhoto = (ownerId: string, personGroupId: string, faceAssetId: string, thumbnailPath: string) =>
+        ctx.database
+          .updateTable('person')
+          .set({ faceAssetId, thumbnailPath })
+          .where('ownerId', '=', ownerId)
+          .where('personGroupId', '=', personGroupId)
+          .execute();
+      await setFeaturePhoto(user1.id, shared1.personGroupId, sharedFace2.id, '/thumbs/user1-shared.jpg');
+      await setFeaturePhoto(user2.id, shared1.personGroupId, sharedFace1.id, '/thumbs/user2-shared.jpg');
+      await setFeaturePhoto(user1.id, only1.personGroupId, onlyFace1.id, '/thumbs/user1-only.jpg');
+
+      await sut.leave(factory.auth({ user: user2 }), clusterGroupId);
+
+      const [remaining] = await getPeople(ctx, user1.id).then((people) =>
+        people.filter(({ personGroupId }) => personGroupId === shared1.personGroupId),
+      );
+      expect(remaining).toMatchObject({ faceAssetId: null, thumbnailPath: '' });
+
+      const [leaver] = await getPeople(ctx, user2.id);
+      expect(leaver).toMatchObject({ faceAssetId: null, thumbnailPath: '' });
+
+      const [untouched] = await getPeople(ctx, user1.id).then((people) =>
+        people.filter(({ personGroupId }) => personGroupId === only1.personGroupId),
+      );
+      expect(untouched).toMatchObject({ faceAssetId: onlyFace1.id, thumbnailPath: '/thumbs/user1-only.jpg' });
+
+      const emit = ctx.getMock(EventRepository).emit;
+      expect(emit).toHaveBeenCalledWith('PersonFeaturePhotoReset', {
+        people: expect.arrayContaining([
+          {
+            ownerId: user1.id,
+            personGroupId: shared1.personGroupId,
+            previousThumbnailPath: '/thumbs/user1-shared.jpg',
+          },
+          { ownerId: user2.id, personGroupId: leaver.personGroupId, previousThumbnailPath: '/thumbs/user2-shared.jpg' },
+        ]),
+      });
+      const resetCalls = emit.mock.calls.filter(([name]) => name === 'PersonFeaturePhotoReset');
+      expect(resetCalls).toHaveLength(1);
+      expect(resetCalls[0][1]).toEqual({ people: expect.any(Array) });
+      expect((resetCalls[0][1] as { people: unknown[] }).people).toHaveLength(2);
+    });
   });
 
   describe('deleteRequest', () => {

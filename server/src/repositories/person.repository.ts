@@ -97,6 +97,7 @@ export type GetFacesOptions = WithPersonOptions & { isVisible?: boolean };
 export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
+export type StaleFeaturePhoto = PersonId & { previousThumbnailPath: string };
 
 export type WithPersonOptions = {
   /** whose version of the person to select */
@@ -797,6 +798,31 @@ export class PersonRepository {
     });
   }
 
+  @GenerateSql({ params: [DummyValue.UUID] })
+  resetForeignFeaturePhotos(userId: string): Promise<StaleFeaturePhoto[]> {
+    return this.db
+      .with('stale', (db) =>
+        db
+          .selectFrom('person')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where((eb) => eb.or([eb('person.ownerId', '=', userId), eb('asset_face.ownerId', '=', userId)]))
+          .where((eb) =>
+            eb.or([
+              eb('asset_face.ownerId', '!=', eb.ref('person.ownerId')),
+              eb('asset_face.personGroupId', 'is distinct from', eb.ref('person.personGroupId')),
+            ]),
+          ),
+      )
+      .updateTable('person')
+      .from('stale')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'stale.ownerId')
+      .whereRef('person.personGroupId', '=', 'stale.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'stale.thumbnailPath as previousThumbnailPath'])
+      .execute();
+  }
+
   @GenerateSql({ params: [DummyValue.UUID, 2] })
   async createGroups(personGroups: Insertable<PersonGroupTable>[]) {
     if (personGroups.length === 0) {
@@ -918,14 +944,17 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
+      .where('asset_face.assetDeletedAt', 'is', null)
       .executeTakeFirst();
   }
 

@@ -1163,6 +1163,40 @@ from
   "mapping"
 commit
 
+-- PersonRepository.resetForeignFeaturePhotos
+with
+  "stale" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+    where
+      (
+        "person"."ownerId" = $1
+        or "asset_face"."ownerId" = $2
+      )
+      and (
+        "asset_face"."ownerId" != "person"."ownerId"
+        or "asset_face"."personGroupId" is distinct from "person"."personGroupId"
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $3,
+  "thumbnailPath" = $4
+from
+  "stale"
+where
+  "person"."ownerId" = "stale"."ownerId"
+  and "person"."personGroupId" = "stale"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "stale"."thumbnailPath" as "previousThumbnailPath"
+
 -- PersonRepository.createGroups
 insert into
   "person_group" (
@@ -1375,8 +1409,11 @@ from
   "asset_face"
 where
   "asset_face"."personGroupId" = $1
+  and "asset_face"."ownerId" = $2
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset_face"."assetVisibility" = 'timeline'
+  and "asset_face"."assetDeletedAt" is null
 
 -- PersonRepository.getLatestFaceDate
 select
