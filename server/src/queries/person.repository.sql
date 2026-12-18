@@ -1101,6 +1101,25 @@ returning
 
 -- PersonRepository.reassignCluster
 begin
+update "person"
+set
+  "faceAssetId" = $1,
+  "thumbnailPath" = $2
+where
+  exists (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset_face"."id" = "person"."faceAssetId"
+      and "asset"."ownerId" != "person"."ownerId"
+      and (
+        "person"."ownerId" = $3
+        or "asset"."ownerId" = $4
+      )
+  )
 update "person_group"
 set
   "clusterGroupId" = $1
@@ -1373,10 +1392,14 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $2
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" in ('archive', 'timeline')
 
 -- PersonRepository.getLatestFaceDate
 select
