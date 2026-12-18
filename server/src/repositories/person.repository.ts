@@ -918,15 +918,54 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.deletedAt', 'is', null)
+      .where('asset.visibility', 'in', [AssetVisibility.Archive, AssetVisibility.Timeline])
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
       .executeTakeFirst();
+  }
+
+  @GenerateSql({ params: [DummyValue.UUID] })
+  clearFeatureFacesFromUser(userId: string) {
+    return this.db.transaction().execute(async (trx) => {
+      const people = await trx
+        .selectFrom('person')
+        .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+        .where('person.ownerId', '!=', userId)
+        .where('person.faceAssetId', 'in', (eb) =>
+          eb
+            .selectFrom('asset_face')
+            .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+            .select('asset_face.id')
+            .where('asset.ownerId', '=', userId),
+        )
+        .execute();
+
+      if (people.length > 0) {
+        await trx
+          .updateTable('person')
+          .set({ faceAssetId: null, thumbnailPath: '' })
+          .where('person.ownerId', '!=', userId)
+          .where('person.faceAssetId', 'in', (eb) =>
+            eb
+              .selectFrom('asset_face')
+              .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+              .select('asset_face.id')
+              .where('asset.ownerId', '=', userId),
+          )
+          .execute();
+      }
+
+      return people;
+    });
   }
 
   @GenerateSql()

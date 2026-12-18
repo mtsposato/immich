@@ -95,5 +95,10 @@ export class ClusterGroupService extends BaseService {
     const clusterGroup = await this.clusterGroupRepository.create();
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
+
+    const people = await this.personRepository.clearFeatureFacesFromUser(auth.user.id);
+    if (people.length > 0) {
+      await this.eventRepository.emit('ClusterGroupLeave', { people });
+    }
   }
 }

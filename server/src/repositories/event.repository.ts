@@ -43,6 +43,7 @@ type EventMap = {
 
   // cluster group events
   ClusterGroupRequest: [{ clusterGroupId: string; userId: string; senderName: string }];
+  ClusterGroupLeave: [{ people: { ownerId: string; personGroupId: string; thumbnailPath: string }[] }];
 
   // asset events
   AssetCreate: [{ asset: Pick<Asset, 'id' | 'ownerId'>; file?: UploadFile }];

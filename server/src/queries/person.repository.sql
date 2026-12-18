@@ -1373,10 +1373,35 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
-  "asset_face"."personGroupId" = $1
+  "asset"."ownerId" = $1
+  and "asset"."deletedAt" is null
+  and "asset"."visibility" in ($2, $3)
+  and "asset_face"."personGroupId" = $4
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+
+-- PersonRepository.clearFeatureFacesFromUser
+begin
+select
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."thumbnailPath"
+from
+  "person"
+where
+  "person"."ownerId" != $1
+  and "person"."faceAssetId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      "asset"."ownerId" = $2
+  )
+commit
 
 -- PersonRepository.getLatestFaceDate
 select
