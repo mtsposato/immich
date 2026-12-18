@@ -422,6 +422,65 @@ describe(ClusterGroupService.name, () => {
         ]),
       );
     });
+
+    it('should revoke feature faces that cross between the leaving and the remaining member', async () => {
+      const { sut, ctx } = setup(await getKyselyDB());
+      const { user: user1 } = await ctx.newUser();
+      const { user: user2 } = await ctx.newUser({ clusterGroupId: await getClusterGroupId(ctx, user1.id) });
+      const clusterGroupId = await getClusterGroupId(ctx, user1.id);
+
+      const { person: person1 } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/1.jpeg' });
+      const { person: person2 } = await ctx.newPerson({
+        ownerId: user2.id,
+        personGroupId: person1.personGroupId,
+        thumbnailPath: '/thumbs/2.jpeg',
+      });
+      const { person: untouched } = await ctx.newPerson({ ownerId: user1.id, thumbnailPath: '/thumbs/3.jpeg' });
+
+      const { asset: asset1 } = await ctx.newAsset({ ownerId: user1.id });
+      const { asset: asset2 } = await ctx.newAsset({ ownerId: user2.id });
+      const { assetFace: face1 } = await ctx.newAssetFace({ assetId: asset1.id, personGroupId: person1.personGroupId });
+      const { assetFace: face2 } = await ctx.newAssetFace({ assetId: asset2.id, personGroupId: person1.personGroupId });
+      const { assetFace: ownFace } = await ctx.newAssetFace({
+        assetId: asset1.id,
+        personGroupId: untouched.personGroupId,
+      });
+
+      const setFeatureFace = (person: { ownerId: string; personGroupId: string }, faceAssetId: string) =>
+        ctx.database
+          .updateTable('person')
+          .set({ faceAssetId })
+          .where('ownerId', '=', person.ownerId)
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+      await setFeatureFace(person1, face2.id);
+      await setFeatureFace(person2, face1.id);
+      await setFeatureFace(untouched, ownFace.id);
+
+      await sut.leave(factory.auth({ user: user2 }), clusterGroupId);
+
+      const people = await ctx.database
+        .selectFrom('person')
+        .select(['person.ownerId', 'person.faceAssetId', 'person.thumbnailPath'])
+        .where('person.ownerId', 'in', [user1.id, user2.id])
+        .execute();
+      expect(people).toEqual(
+        expect.arrayContaining([
+          { ownerId: user1.id, faceAssetId: null, thumbnailPath: '' },
+          { ownerId: user2.id, faceAssetId: null, thumbnailPath: '' },
+          { ownerId: user1.id, faceAssetId: ownFace.id, thumbnailPath: '/thumbs/3.jpeg' },
+        ]),
+      );
+
+      const [movedPerson2] = await getPeople(ctx, user2.id);
+      expect(movedPerson2.personGroupId).not.toBe(person2.personGroupId);
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFaceRevoke', {
+        people: expect.arrayContaining([
+          { ownerId: user1.id, personGroupId: person1.personGroupId, thumbnailPath: '/thumbs/1.jpeg' },
+          { ownerId: user2.id, personGroupId: movedPerson2.personGroupId, thumbnailPath: '/thumbs/2.jpeg' },
+        ]),
+      });
+    });
   });
 
   describe('deleteRequest', () => {

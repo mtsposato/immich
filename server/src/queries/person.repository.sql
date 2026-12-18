@@ -1161,6 +1161,71 @@ select
   "mapping"."newId"
 from
   "mapping"
+with
+  "crossing" as (
+    select
+      "person"."ownerId",
+      "person"."personGroupId",
+      "person"."thumbnailPath"
+    from
+      "person"
+      inner join "asset_face" on "asset_face"."id" = "person"."faceAssetId"
+      inner join "asset" on "asset"."id" = "asset_face"."assetId"
+    where
+      (
+        (
+          "person"."ownerId" = $1
+          and "asset"."ownerId" in (
+            select
+              "member"."id"
+            from
+              "user" as "member"
+            where
+              "member"."id" != $2
+              and "member"."clusterGroupId" = (
+                select
+                  "user"."clusterGroupId"
+                from
+                  "user"
+                where
+                  "user"."id" = $3
+              )
+          )
+        )
+        or (
+          "asset"."ownerId" = $4
+          and "person"."ownerId" in (
+            select
+              "member"."id"
+            from
+              "user" as "member"
+            where
+              "member"."id" != $5
+              and "member"."clusterGroupId" = (
+                select
+                  "user"."clusterGroupId"
+                from
+                  "user"
+                where
+                  "user"."id" = $6
+              )
+          )
+        )
+      )
+  )
+update "person"
+set
+  "faceAssetId" = $7,
+  "thumbnailPath" = $8
+from
+  "crossing"
+where
+  "person"."ownerId" = "crossing"."ownerId"
+  and "person"."personGroupId" = "crossing"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "crossing"."thumbnailPath"
 commit
 
 -- PersonRepository.createGroups
@@ -1373,10 +1438,14 @@ select
   "asset_face".*
 from
   "asset_face"
+  inner join "asset" on "asset"."id" = "asset_face"."assetId"
 where
   "asset_face"."personGroupId" = $1
   and "asset_face"."deletedAt" is null
   and "asset_face"."isVisible" is true
+  and "asset"."ownerId" = $2
+  and "asset"."visibility" in ($3, $4)
+  and "asset"."deletedAt" is null
 
 -- PersonRepository.getLatestFaceDate
 select

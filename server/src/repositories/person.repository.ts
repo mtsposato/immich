@@ -6,6 +6,7 @@ import {
   type Insertable,
   type Kysely,
   type SqlBool,
+  type Transaction,
   type Updateable,
 } from 'kysely';
 import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
@@ -97,6 +98,7 @@ export type GetFacesOptions = WithPersonOptions & { isVisible?: boolean };
 export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
+export type RevokedFeatureFace = PersonId & { thumbnailPath: string };
 
 export type WithPersonOptions = {
   /** whose version of the person to select */
@@ -705,8 +707,8 @@ export class PersonRepository {
   }
 
   @GenerateSql({ params: [{ userId: DummyValue.UUID, newClusterId: DummyValue.UUID }] })
-  async reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<void> {
-    await this.db.transaction().execute(async (trx) => {
+  reassignCluster({ userId, newClusterId }: ReassignCluster): Promise<RevokedFeatureFace[]> {
+    return this.db.transaction().execute(async (trx) => {
       // a group nobody else has people in moves across as it is
       await trx
         .updateTable('person_group')
@@ -759,42 +761,76 @@ export class PersonRepository {
         .select(['mapping.oldId', 'mapping.newId'])
         .execute();
 
-      if (mapping.length === 0) {
-        return;
+      if (mapping.length > 0) {
+        await this.remapSharedGroups(trx, userId, mapping);
       }
 
-      const oldIds = mapping.map(({ oldId }) => oldId);
-      const newIds = mapping.map(({ newId }) => newId);
-      const remapped = sql<{
-        oldId: string;
-        newId: string;
-      }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as(
-        'mapping',
+      return this.revokeCrossingFeatureFaces(trx, userId);
+    });
+  }
+
+  private async remapSharedGroups(trx: Transaction<DB>, userId: string, mapping: { oldId: string; newId: string }[]) {
+    const oldIds = mapping.map(({ oldId }) => oldId);
+    const newIds = mapping.map(({ newId }) => newId);
+    const remapped = sql<{
+      oldId: string;
+      newId: string;
+    }>`(select unnest(${`{${oldIds}}`}::uuid[]) as "oldId", unnest(${`{${newIds}}`}::uuid[]) as "newId")`.as('mapping');
+
+    await trx
+      .updateTable('person')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('person.personGroupId', '=', 'mapping.oldId')
+      .where('person.ownerId', '=', userId)
+      .execute();
+
+    await trx
+      .updateTable('asset_face')
+      .from(remapped)
+      .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
+      .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('asset')
+            .select('asset.id')
+            .whereRef('asset.id', '=', 'asset_face.assetId')
+            .where('asset.ownerId', '=', userId),
+        ),
+      )
+      .execute();
+  }
+
+  private revokeCrossingFeatureFaces(trx: Transaction<DB>, userId: string) {
+    const otherMembers = trx
+      .selectFrom('user as member')
+      .select('member.id')
+      .where('member.id', '!=', userId)
+      .where('member.clusterGroupId', '=', (eb) =>
+        eb.selectFrom('user').select('user.clusterGroupId').where('user.id', '=', userId),
       );
 
-      await trx
-        .updateTable('person')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('person.personGroupId', '=', 'mapping.oldId')
-        .where('person.ownerId', '=', userId)
-        .execute();
-
-      await trx
-        .updateTable('asset_face')
-        .from(remapped)
-        .set((eb) => ({ personGroupId: eb.ref('mapping.newId') }))
-        .whereRef('asset_face.personGroupId', '=', 'mapping.oldId')
-        .where(({ exists, selectFrom }) =>
-          exists(
-            selectFrom('asset')
-              .select('asset.id')
-              .whereRef('asset.id', '=', 'asset_face.assetId')
-              .where('asset.ownerId', '=', userId),
+    return trx
+      .with('crossing', (db) =>
+        db
+          .selectFrom('person')
+          .innerJoin('asset_face', 'asset_face.id', 'person.faceAssetId')
+          .innerJoin('asset', 'asset.id', 'asset_face.assetId')
+          .select(['person.ownerId', 'person.personGroupId', 'person.thumbnailPath'])
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('person.ownerId', '=', userId), eb('asset.ownerId', 'in', otherMembers)]),
+              eb.and([eb('asset.ownerId', '=', userId), eb('person.ownerId', 'in', otherMembers)]),
+            ]),
           ),
-        )
-        .execute();
-    });
+      )
+      .updateTable('person')
+      .from('crossing')
+      .set({ faceAssetId: null, thumbnailPath: '' })
+      .whereRef('person.ownerId', '=', 'crossing.ownerId')
+      .whereRef('person.personGroupId', '=', 'crossing.personGroupId')
+      .returning(['person.ownerId', 'person.personGroupId', 'crossing.thumbnailPath'])
+      .execute();
   }
 
   @GenerateSql({ params: [DummyValue.UUID, 2] })
@@ -918,14 +954,18 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
+      .innerJoin('asset', 'asset.id', 'asset_face.assetId')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
       .where('asset_face.isVisible', 'is', true)
+      .where('asset.ownerId', '=', ownerId)
+      .where('asset.visibility', 'in', [AssetVisibility.Timeline, AssetVisibility.Archive])
+      .where('asset.deletedAt', 'is', null)
       .executeTakeFirst();
   }
 
