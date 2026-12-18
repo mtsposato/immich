@@ -212,6 +212,10 @@ export class DuplicateService extends BaseService {
       }
 
       await this.assetRepository.updateAll(idsToKeep, { duplicateId: null, ...assetUpdate });
+
+      if (assetUpdate.visibility === AssetVisibility.Locked) {
+        await this.eventRepository.emit('AssetLockAll', { assetIds: idsToKeep, userId: auth.user.id });
+      }
     } else if (idsToKeep.length > 0) {
       await this.assetRepository.updateAll(idsToKeep, { duplicateId: null });
     }

@@ -194,6 +194,51 @@ describe(ClusterGroupService.name, () => {
       await expect(sut.getRequests(factory.auth({ user: invitee }))).resolves.toEqual([]);
     });
 
+    it("should stop the old cluster group members' people from showing the user's faces", async () => {
+      const { sut, ctx } = setup(await getKyselyDB());
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+      const { user: dan } = await ctx.newUser();
+      const { person } = await ctx.newPerson({ ownerId: ann.id, thumbnailPath: '/thumbs/ann.jpg' });
+      const { asset } = await ctx.newAsset({ ownerId: bob.id });
+      const { assetFace: bobsFace } = await ctx.newAssetFace({
+        assetId: asset.id,
+        personGroupId: person.personGroupId,
+      });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: bobsFace.id })
+        .where('ownerId', '=', ann.id)
+        .where('personGroupId', '=', person.personGroupId)
+        .execute();
+
+      const { value: request } = await sut.createRequest(
+        factory.auth({ user: dan }),
+        await getClusterGroupId(ctx, dan.id),
+        { userId: bob.id },
+      );
+      await sut.acceptRequest(factory.auth({ user: bob }), request.id);
+
+      await expect(
+        ctx.database
+          .selectFrom('person')
+          .select(['faceAssetId', 'thumbnailPath'])
+          .where('ownerId', '=', ann.id)
+          .where('personGroupId', '=', person.personGroupId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+      expect(ctx.getMock(EventRepository).emit).toHaveBeenCalledWith('PersonFeatureFacesReset', {
+        people: [
+          {
+            ownerId: ann.id,
+            personGroupId: person.personGroupId,
+            faceAssetId: null,
+            oldThumbnailPath: '/thumbs/ann.jpg',
+          },
+        ],
+      });
+    });
+
     it('should not accept a request belonging to someone else', async () => {
       const { sut, ctx } = setup();
       const { user: owner } = await ctx.newUser();

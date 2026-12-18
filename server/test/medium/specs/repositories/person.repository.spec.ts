@@ -1,6 +1,6 @@
 import { Kysely } from 'kysely';
 import { PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, AssetVisibility, UserMetadataKey } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, SourceType, UserMetadataKey } from 'src/enum.js';
 import { LoggingRepository } from 'src/repositories/logging.repository.js';
 import { PersonUserRepository } from 'src/repositories/person-user.repository.js';
 import { PersonRepository, type PersonSearchOptions } from 'src/repositories/person.repository.js';
@@ -64,6 +64,64 @@ const otherPeopleOf = async (
 
 beforeAll(async () => {
   defaultDatabase = await getKyselyDB();
+});
+
+const setFeatureFace = (ctx: MediumTestContext, person: { ownerId: string; personGroupId: string }, faceId: string) =>
+  ctx.database
+    .updateTable('person')
+    .set({ faceAssetId: faceId, thumbnailPath: '/thumbs/feature.jpg' })
+    .where('ownerId', '=', person.ownerId)
+    .where('personGroupId', '=', person.personGroupId)
+    .execute();
+
+const getPerson = (ctx: MediumTestContext, person: { ownerId: string; personGroupId: string }) =>
+  ctx.database
+    .selectFrom('person')
+    .select(['faceAssetId', 'thumbnailPath'])
+    .where('ownerId', '=', person.ownerId)
+    .where('personGroupId', '=', person.personGroupId)
+    .executeTakeFirstOrThrow();
+
+const lockedFaceEmbedding = `[${Array.from({ length: 512 }, (_, index) => (index === 0 ? 1 : 0))}]`;
+
+const newAnalysedAsset = async (ctx: MediumTestContext, ownerId: string, visibility: AssetVisibility) => {
+  const { asset } = await ctx.newAsset({ ownerId, visibility });
+  await ctx.newJobStatus({ assetId: asset.id, facesRecognizedAt: new Date() });
+  const { assetFace: mlFace } = await ctx.newAssetFace({
+    assetId: asset.id,
+    sourceType: SourceType.MachineLearning,
+  });
+  const { assetFace: exifFace } = await ctx.newAssetFace({ assetId: asset.id, sourceType: SourceType.Exif });
+  await ctx.database
+    .insertInto('face_search')
+    .values([
+      { faceId: mlFace.id, embedding: lockedFaceEmbedding },
+      { faceId: exifFace.id, embedding: lockedFaceEmbedding },
+    ])
+    .execute();
+  return { asset, mlFace, exifFace };
+};
+
+const getFaceState = async (ctx: MediumTestContext, assetId: string) => ({
+  faces: await ctx.database
+    .selectFrom('asset_face')
+    .select('id')
+    .where('assetId', '=', assetId)
+    .execute()
+    .then((rows) => rows.map(({ id }) => id).toSorted()),
+  embeddings: await ctx.database
+    .selectFrom('face_search')
+    .innerJoin('asset_face', 'asset_face.id', 'face_search.faceId')
+    .select('faceId')
+    .where('asset_face.assetId', '=', assetId)
+    .execute()
+    .then((rows) => rows.map(({ faceId }) => faceId).toSorted()),
+  facesRecognizedAt: await ctx.database
+    .selectFrom('asset_job_status')
+    .select('facesRecognizedAt')
+    .where('assetId', '=', assetId)
+    .executeTakeFirstOrThrow()
+    .then(({ facesRecognizedAt }) => facesRecognizedAt),
 });
 
 describe(PersonRepository.name, () => {
@@ -339,6 +397,151 @@ describe(PersonRepository.name, () => {
         }),
       );
     });
+
+    it('should not return a face of a locked asset or of another owner', async () => {
+      const { ctx, sut } = setup();
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: ann.id });
+      const { asset: lockedAsset } = await ctx.newAsset({ ownerId: ann.id, visibility: AssetVisibility.Locked });
+      const { asset: bobsAsset } = await ctx.newAsset({ ownerId: bob.id });
+      const { assetFace: lockedFace } = await ctx.newAssetFace({
+        assetId: lockedAsset.id,
+        personGroupId: person.personGroupId,
+      });
+      const { assetFace: bobsFace } = await ctx.newAssetFace({
+        assetId: bobsAsset.id,
+        personGroupId: person.personGroupId,
+      });
+
+      for (const face of [lockedFace, bobsFace]) {
+        await ctx.database
+          .updateTable('person')
+          .set({ faceAssetId: face.id })
+          .where('ownerId', '=', person.ownerId)
+          .where('personGroupId', '=', person.personGroupId)
+          .execute();
+
+        await expect(
+          sut.getDataForThumbnailGenerationJob({ ownerId: person.ownerId, personGroupId: person.personGroupId }),
+        ).resolves.toBeUndefined();
+      }
+    });
+  });
+
+  describe('resetIneligibleFeatureFaces', () => {
+    it("should replace a face of another owner's asset with one of the owner's own faces", async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: ann.id });
+      const { asset: bobsAsset } = await ctx.newAsset({ ownerId: bob.id });
+      const { asset: annsAsset } = await ctx.newAsset({ ownerId: ann.id });
+      const { assetFace: bobsFace } = await ctx.newAssetFace({
+        assetId: bobsAsset.id,
+        personGroupId: person.personGroupId,
+      });
+      const { assetFace: annsFace } = await ctx.newAssetFace({
+        assetId: annsAsset.id,
+        personGroupId: person.personGroupId,
+      });
+      await setFeatureFace(ctx, person, bobsFace.id);
+
+      await expect(sut.resetIneligibleFeatureFaces()).resolves.toEqual([
+        {
+          ownerId: ann.id,
+          personGroupId: person.personGroupId,
+          faceAssetId: annsFace.id,
+          oldThumbnailPath: '/thumbs/feature.jpg',
+        },
+      ]);
+      await expect(getPerson(ctx, person)).resolves.toEqual({ faceAssetId: annsFace.id, thumbnailPath: '' });
+    });
+
+    it('should clear a feature face of a locked asset when no other face is eligible', async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user } = await ctx.newUser();
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+      const { asset: locked } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Locked });
+      const { asset: trashed } = await ctx.newAsset({ ownerId: user.id, deletedAt: new Date() });
+      const { assetFace: lockedFace } = await ctx.newAssetFace({
+        assetId: locked.id,
+        personGroupId: person.personGroupId,
+      });
+      await ctx.newAssetFace({ assetId: trashed.id, personGroupId: person.personGroupId });
+      await setFeatureFace(ctx, person, lockedFace.id);
+
+      await expect(sut.resetIneligibleFeatureFaces()).resolves.toEqual([
+        {
+          ownerId: user.id,
+          personGroupId: person.personGroupId,
+          faceAssetId: null,
+          oldThumbnailPath: '/thumbs/feature.jpg',
+        },
+      ]);
+      await expect(getPerson(ctx, person)).resolves.toEqual({ faceAssetId: null, thumbnailPath: '' });
+    });
+
+    it("should keep a feature face of the owner's own visible asset", async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user } = await ctx.newUser();
+      const { person } = await ctx.newPerson({ ownerId: user.id });
+      const { asset } = await ctx.newAsset({ ownerId: user.id, visibility: AssetVisibility.Archive });
+      const { assetFace } = await ctx.newAssetFace({ assetId: asset.id, personGroupId: person.personGroupId });
+      await setFeatureFace(ctx, person, assetFace.id);
+
+      await expect(sut.resetIneligibleFeatureFaces()).resolves.toEqual([]);
+      await expect(getPerson(ctx, person)).resolves.toEqual({
+        faceAssetId: assetFace.id,
+        thumbnailPath: '/thumbs/feature.jpg',
+      });
+    });
+  });
+
+  describe('deleteLockedFaceData', () => {
+    it('should remove machine-learning faces and all embeddings of locked assets only', async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user } = await ctx.newUser();
+      const locked = await newAnalysedAsset(ctx, user.id, AssetVisibility.Locked);
+      const visible = await newAnalysedAsset(ctx, user.id, AssetVisibility.Timeline);
+
+      await sut.deleteLockedFaceData([locked.asset.id, visible.asset.id]);
+
+      await expect(getFaceState(ctx, locked.asset.id)).resolves.toEqual({
+        faces: [locked.exifFace.id],
+        embeddings: [],
+        facesRecognizedAt: null,
+      });
+      await expect(getFaceState(ctx, visible.asset.id)).resolves.toEqual({
+        faces: [visible.mlFace.id, visible.exifFace.id].toSorted(),
+        embeddings: [visible.mlFace.id, visible.exifFace.id].toSorted(),
+        facesRecognizedAt: expect.any(Date),
+      });
+    });
+
+    it('should only touch the given assets', async () => {
+      const { ctx, sut } = setup(await getKyselyDB());
+      const { user } = await ctx.newUser();
+      const target = await newAnalysedAsset(ctx, user.id, AssetVisibility.Locked);
+      const other = await newAnalysedAsset(ctx, user.id, AssetVisibility.Locked);
+
+      await sut.deleteLockedFaceData([target.asset.id]);
+
+      await expect(getFaceState(ctx, target.asset.id)).resolves.toEqual(
+        expect.objectContaining({ faces: [target.exifFace.id], embeddings: [] }),
+      );
+      await expect(getFaceState(ctx, other.asset.id)).resolves.toEqual(
+        expect.objectContaining({ faces: [other.mlFace.id, other.exifFace.id].toSorted() }),
+      );
+
+      await sut.deleteLockedFaceData();
+
+      await expect(getFaceState(ctx, other.asset.id)).resolves.toEqual({
+        faces: [other.exifFace.id],
+        embeddings: [],
+        facesRecognizedAt: null,
+      });
+    });
   });
 
   describe('forBirthdayMemories', () => {
@@ -440,8 +643,27 @@ describe(PersonRepository.name, () => {
       await ctx.newAssetFace({ assetId: asset.id, deletedAt: new Date(), personGroupId: person.personGroupId });
 
       await expect(
-        sut.getForFeatureFaceUpdate({ personGroupId: person.personGroupId, assetId: asset.id }),
+        sut.getForFeatureFaceUpdate({ ownerId: user.id, personGroupId: person.personGroupId, assetId: asset.id }),
       ).resolves.toEqual(undefined);
+    });
+
+    it("should only accept a face of the owner's own unlocked asset", async () => {
+      const { ctx, sut } = setup();
+      const { user: ann } = await ctx.newUser();
+      const { user: bob } = await ctx.newUser({ clusterGroupId: ann.clusterGroupId });
+      const { person } = await ctx.newPerson({ ownerId: ann.id });
+      const { asset: annsAsset } = await ctx.newAsset({ ownerId: ann.id });
+      const { asset: annsLockedAsset } = await ctx.newAsset({ ownerId: ann.id, visibility: AssetVisibility.Locked });
+      const { asset: bobsAsset } = await ctx.newAsset({ ownerId: bob.id });
+      const { assetFace } = await ctx.newAssetFace({ assetId: annsAsset.id, personGroupId: person.personGroupId });
+      await ctx.newAssetFace({ assetId: annsLockedAsset.id, personGroupId: person.personGroupId });
+      await ctx.newAssetFace({ assetId: bobsAsset.id, personGroupId: person.personGroupId });
+      const featureFaceOf = (assetId: string) =>
+        sut.getForFeatureFaceUpdate({ ownerId: ann.id, personGroupId: person.personGroupId, assetId });
+
+      await expect(featureFaceOf(annsAsset.id)).resolves.toEqual({ id: assetFace.id });
+      await expect(featureFaceOf(annsLockedAsset.id)).resolves.toBeUndefined();
+      await expect(featureFaceOf(bobsAsset.id)).resolves.toBeUndefined();
     });
   });
 

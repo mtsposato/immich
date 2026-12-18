@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Insertable } from 'kysely';
 import { isUndefined, omitBy } from 'lodash-es';
-import { Chunked, OnJob } from 'src/decorators.js';
+import { Chunked, OnEvent, OnJob } from 'src/decorators.js';
 import { BulkIdErrorReason, BulkIdResponseDto } from 'src/dtos/asset-ids.response.dto.js';
 import { AuthDto } from 'src/dtos/auth.dto.js';
 import {
@@ -41,8 +41,9 @@ import {
   SystemMetadataKey,
   VectorIndex,
 } from 'src/enum.js';
+import type { ArgOf } from 'src/repositories/event.repository.js';
 import { BoundingBox } from 'src/repositories/machine-learning.repository.js';
-import { PersonId } from 'src/repositories/person.repository.js';
+import type { FeatureFaceReset, PersonId } from 'src/repositories/person.repository.js';
 import { DB } from 'src/schema/index.js';
 import { AssetFaceTable } from 'src/schema/tables/asset-face.table.js';
 import { FaceSearchTable } from 'src/schema/tables/face-search.table.js';
@@ -167,7 +168,7 @@ export class PersonService extends BaseService {
 
     const jobs: JobItem[] = [];
     for (const { ownerId, personGroupId } of changeFeaturePhoto) {
-      const assetFace = await this.personRepository.getRandomFace(personGroupId);
+      const assetFace = await this.personRepository.getRandomFace({ ownerId, personGroupId });
 
       if (!assetFace) {
         continue;
@@ -263,7 +264,11 @@ export class PersonService extends BaseService {
 
     if (assetId) {
       await this.requireAccess({ auth, permission: Permission.AssetRead, ids: [assetId] });
-      const face = await this.personRepository.getForFeatureFaceUpdate({ personGroupId, assetId });
+      const face = await this.personRepository.getForFeatureFaceUpdate({
+        ownerId: targetOwnerId,
+        personGroupId,
+        assetId,
+      });
       if (!face) {
         throw new BadRequestException('Invalid assetId for feature face or asset is offline');
       }
@@ -344,8 +349,11 @@ export class PersonService extends BaseService {
   @OnJob({ name: JobName.PersonCleanup, queue: QueueName.BackgroundTask })
   async handlePersonCleanup(): Promise<JobStatus> {
     // each step can leave the next one something to clean up, so the order matters
+    await this.personRepository.deleteLockedFaceData();
+
     const people = await this.personRepository.getAllWithoutFaces();
     await this.removeAllPersonGroups(people.map((person) => person.personGroupId));
+    await this.resetIneligibleFeatureFaces();
 
     const personGroups = await this.personRepository.deleteEmptyGroups();
     const clusterGroups = await this.personRepository.deleteOrphanedClusterGroups();
@@ -353,6 +361,49 @@ export class PersonService extends BaseService {
     this.logger.debug(`Deleted ${personGroups} empty person groups and ${clusterGroups} orphaned cluster groups`);
 
     return JobStatus.Success;
+  }
+
+  @OnEvent({ name: 'AssetLockAll' })
+  async onAssetsLock({ assetIds }: ArgOf<'AssetLockAll'>) {
+    await this.personRepository.deleteLockedFaceData(assetIds);
+    await this.resetIneligibleFeatureFaces();
+  }
+
+  @OnEvent({ name: 'AssetUnlockAll' })
+  async onAssetsUnlock({ assetIds }: ArgOf<'AssetUnlockAll'>) {
+    const { machineLearning } = await this.getConfig({ withCache: true });
+    if (!isFacialRecognitionEnabled(machineLearning)) {
+      return;
+    }
+
+    await this.jobRepository.queueAll(assetIds.map((id) => ({ name: JobName.AssetDetectFaces, data: { id } })));
+  }
+
+  @OnEvent({ name: 'PersonFeatureFacesReset' })
+  async onFeatureFacesReset({ people }: ArgOf<'PersonFeatureFacesReset'>) {
+    await this.replaceFeatureThumbnails(people);
+  }
+
+  private async resetIneligibleFeatureFaces() {
+    const people = await this.personRepository.resetIneligibleFeatureFaces();
+    await this.replaceFeatureThumbnails(people);
+  }
+
+  private async replaceFeatureThumbnails(people: FeatureFaceReset[]) {
+    const jobs: JobItem[] = [];
+    for (const { ownerId, personGroupId, faceAssetId, oldThumbnailPath } of people) {
+      if (oldThumbnailPath) {
+        await this.storageRepository.unlink(oldThumbnailPath);
+      }
+
+      if (faceAssetId) {
+        jobs.push({ name: JobName.PersonGenerateThumbnail, data: { ownerId, personGroupId } });
+      }
+    }
+
+    if (jobs.length > 0) {
+      await this.jobRepository.queueAll(jobs);
+    }
   }
 
   @OnJob({ name: JobName.AssetDetectFacesQueueAll, queue: QueueName.FaceDetection })
@@ -394,7 +445,7 @@ export class PersonService extends BaseService {
       return JobStatus.Failed;
     }
 
-    if (asset.visibility === AssetVisibility.Hidden) {
+    if (asset.visibility === AssetVisibility.Hidden || asset.visibility === AssetVisibility.Locked) {
       return JobStatus.Skipped;
     }
 
@@ -443,7 +494,6 @@ export class PersonService extends BaseService {
     }
 
     if (faceIdsToRemove.length > 0) {
-
       //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
       this.logger.log(`ML workflow ended for asset ${id}`);
     }
@@ -575,6 +625,11 @@ export class PersonService extends BaseService {
       if (!face || !face.asset) {
         this.logger.warn(`Face ${id} not found`);
         return JobStatus.Failed;
+      }
+
+      if (face.asset.visibility === AssetVisibility.Locked) {
+        this.logger.debug(`Skipping face ${id} because its asset is locked`);
+        return JobStatus.Skipped;
       }
 
       if (face.sourceType !== SourceType.MachineLearning) {

@@ -65,6 +65,7 @@ export class ClusterGroupService extends BaseService {
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: request.clusterGroupId });
     await this.userRepository.update(auth.user.id, { clusterGroupId: request.clusterGroupId });
     await this.clusterGroupRepository.deleteRequest(request.id);
+    await this.resetIneligibleFeatureFaces();
   }
 
   async deleteRequest(auth: AuthDto, id: string): Promise<void> {
@@ -95,5 +96,13 @@ export class ClusterGroupService extends BaseService {
     const clusterGroup = await this.clusterGroupRepository.create();
     await this.personRepository.reassignCluster({ userId: auth.user.id, newClusterId: clusterGroup.id });
     await this.userRepository.update(auth.user.id, { clusterGroupId: clusterGroup.id });
+    await this.resetIneligibleFeatureFaces();
+  }
+
+  private async resetIneligibleFeatureFaces() {
+    const people = await this.personRepository.resetIneligibleFeatureFaces();
+    if (people.length > 0) {
+      await this.eventRepository.emit('PersonFeatureFacesReset', { people });
+    }
   }
 }

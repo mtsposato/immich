@@ -98,6 +98,8 @@ export type PersonId = { ownerId: string; personGroupId: string };
 
 export type ReassignCluster = { userId: string; newClusterId: string };
 
+export type FeatureFaceReset = PersonId & { faceAssetId: string | null; oldThumbnailPath: string };
+
 export type WithPersonOptions = {
   /** whose version of the person to select */
   viewingUserId: string;
@@ -165,6 +167,14 @@ const visibleFaces = selectFrom('asset_face')
   .where('asset_face.isVisible', 'is', true)
   .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Timeline))
   .where('asset_face.assetDeletedAt', 'is', null);
+
+const isFeatureFaceCandidate = (eb: ExpressionBuilder<DB, 'asset_face'>) =>
+  eb.and([
+    eb('asset_face.deletedAt', 'is', null),
+    eb('asset_face.isVisible', 'is', true),
+    eb('asset_face.assetVisibility', 'in', [sql.lit(AssetVisibility.Timeline), sql.lit(AssetVisibility.Archive)]),
+    eb('asset_face.assetDeletedAt', 'is', null),
+  ]);
 
 const withPerson = ({ viewingUserId }: WithPersonOptions) => {
   return (eb: ExpressionBuilder<DB, 'asset_face'>) =>
@@ -576,6 +586,8 @@ export class PersonRepository {
       .where('person.ownerId', '=', ownerId)
       .where('person.personGroupId', '=', personGroupId)
       .where('asset_face.deletedAt', 'is', null)
+      .whereRef('asset_face.ownerId', '=', 'person.ownerId')
+      .where('asset_face.assetVisibility', '!=', sql.lit(AssetVisibility.Locked))
       .executeTakeFirst();
   }
 
@@ -918,15 +930,94 @@ export class PersonRepository {
       .execute();
   }
 
-  @GenerateSql({ params: [DummyValue.UUID] })
-  getRandomFace(personGroupId: string) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID }] })
+  getRandomFace({ ownerId, personGroupId }: PersonId) {
     return this.db
       .selectFrom('asset_face')
       .selectAll('asset_face')
       .where('asset_face.personGroupId', '=', personGroupId)
-      .where('asset_face.deletedAt', 'is', null)
-      .where('asset_face.isVisible', 'is', true)
+      .where('asset_face.ownerId', '=', ownerId)
+      .where(isFeatureFaceCandidate)
       .executeTakeFirst();
+  }
+
+  @GenerateSql()
+  resetIneligibleFeatureFaces(): Promise<FeatureFaceReset[]> {
+    return this.db
+      .updateTable('person')
+      .from((eb) =>
+        eb
+          .selectFrom('person as current')
+          .leftJoin('asset_face', 'asset_face.id', 'current.faceAssetId')
+          .select(['current.ownerId', 'current.personGroupId', 'current.thumbnailPath'])
+          .where((eb) =>
+            eb.or([
+              eb.and([eb('current.faceAssetId', 'is', null), eb('current.thumbnailPath', '!=', sql.lit(''))]),
+              eb('asset_face.ownerId', '!=', eb.ref('current.ownerId')),
+              eb('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Locked)),
+            ]),
+          )
+          .as('ineligible'),
+      )
+      .whereRef('person.ownerId', '=', 'ineligible.ownerId')
+      .whereRef('person.personGroupId', '=', 'ineligible.personGroupId')
+      .set((eb) => ({
+        faceAssetId: eb
+          .selectFrom('asset_face')
+          .select('asset_face.id')
+          .whereRef('asset_face.personGroupId', '=', 'person.personGroupId')
+          .whereRef('asset_face.ownerId', '=', 'person.ownerId')
+          .where(isFeatureFaceCandidate)
+          .limit(1),
+        thumbnailPath: '',
+      }))
+      .returning([
+        'person.ownerId',
+        'person.personGroupId',
+        'person.faceAssetId',
+        'ineligible.thumbnailPath as oldThumbnailPath',
+      ])
+      .execute();
+  }
+
+  @GenerateSql({ params: [[DummyValue.UUID]] })
+  async deleteLockedFaceData(assetIds?: string[]): Promise<void> {
+    if (assetIds?.length === 0) {
+      return;
+    }
+
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .deleteFrom('face_search')
+        .where('face_search.faceId', 'in', (eb) =>
+          eb
+            .selectFrom('asset_face')
+            .select('asset_face.id')
+            .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Locked))
+            .$if(!!assetIds, (qb) => qb.where('asset_face.assetId', '=', anyUuid(assetIds!))),
+        )
+        .execute();
+
+      await trx
+        .deleteFrom('asset_face')
+        .where('asset_face.sourceType', '=', sql.lit(SourceType.MachineLearning))
+        .where('asset_face.assetVisibility', '=', sql.lit(AssetVisibility.Locked))
+        .$if(!!assetIds, (qb) => qb.where('asset_face.assetId', '=', anyUuid(assetIds!)))
+        .execute();
+
+      await trx
+        .updateTable('asset_job_status')
+        .set({ facesRecognizedAt: null })
+        .where('asset_job_status.facesRecognizedAt', 'is not', null)
+        .where('asset_job_status.assetId', 'in', (eb) =>
+          eb
+            .selectFrom('asset')
+            .select('asset.id')
+            .where('asset.visibility', '=', sql.lit(AssetVisibility.Locked))
+            .$if(!!assetIds, (qb) => qb.where('asset.id', '=', anyUuid(assetIds!))),
+        )
+        .execute();
+    });
   }
 
   @GenerateSql()
@@ -993,13 +1084,15 @@ export class PersonRepository {
     });
   }
 
-  @GenerateSql({ params: [{ personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
-  getForFeatureFaceUpdate({ personGroupId, assetId }: { personGroupId: string; assetId: string }) {
+  @GenerateSql({ params: [{ ownerId: DummyValue.UUID, personGroupId: DummyValue.UUID, assetId: DummyValue.UUID }] })
+  getForFeatureFaceUpdate({ ownerId, personGroupId, assetId }: PersonId & { assetId: string }) {
     return this.db
       .selectFrom('asset_face')
       .select('asset_face.id')
       .where('asset_face.assetId', '=', assetId)
       .where('asset_face.personGroupId', '=', personGroupId)
+      .where('asset_face.ownerId', '=', ownerId)
+      .where('asset_face.assetVisibility', '!=', sql.lit(AssetVisibility.Locked))
       .where('asset_face.deletedAt', 'is', null)
       .innerJoin('asset', (join) => join.onRef('asset.id', '=', 'asset_face.assetId').on('asset.isOffline', '=', false))
       .executeTakeFirst();

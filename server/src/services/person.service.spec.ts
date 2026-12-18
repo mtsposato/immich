@@ -1,7 +1,15 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BulkIdErrorReason } from 'src/dtos/asset-ids.response.dto.js';
 import { PeopleUsersUpsertType, PersonUserRole, mapFaces, mapPerson } from 'src/dtos/person.dto.js';
-import { AssetFileType, CacheControl, JobName, JobStatus, SourceType, SystemMetadataKey } from 'src/enum.js';
+import {
+  AssetFileType,
+  AssetVisibility,
+  CacheControl,
+  JobName,
+  JobStatus,
+  SourceType,
+  SystemMetadataKey,
+} from 'src/enum.js';
 import { PersonService } from 'src/services/person.service.js';
 import { ImmichFileResponse } from 'src/utils/file.js';
 import { AssetFaceFactory } from 'test/factories/asset-face.factory.js';
@@ -482,6 +490,7 @@ describe(PersonService.name, () => {
         faceAssetId: face.id,
       });
       expect(mocks.person.getForFeatureFaceUpdate).toHaveBeenCalledWith({
+        ownerId: auth.user.id,
         assetId: face.assetId,
         personGroupId: person.personGroupId,
       });
@@ -643,7 +652,10 @@ describe(PersonService.name, () => {
         boundingBoxY2: 130,
         sourceType: SourceType.Manual,
       });
-      expect(mocks.person.getRandomFace).toHaveBeenCalledWith(person.personGroupId);
+      expect(mocks.person.getRandomFace).toHaveBeenCalledWith({
+        ownerId: person.ownerId,
+        personGroupId: person.personGroupId,
+      });
       expect(mocks.person.update).toHaveBeenCalledWith({
         ownerId: person.ownerId,
         personGroupId: person.personGroupId,
@@ -803,12 +815,119 @@ describe(PersonService.name, () => {
 
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
 
       await sut.handlePersonCleanup();
 
       expect(mocks.person.delete).toHaveBeenCalledWith([person.personGroupId], undefined);
       expect(mocks.person.deleteEmptyGroups).toHaveBeenCalledWith();
       expect(mocks.storage.unlink).toHaveBeenCalledWith(person.thumbnailPath);
+    });
+
+    it('should remove face data of locked assets and replace ineligible feature photos', async () => {
+      const [replaced, cleared] = [PersonFactory.create(), PersonFactory.create()];
+
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([
+        {
+          ownerId: replaced.ownerId,
+          personGroupId: replaced.personGroupId,
+          faceAssetId: newUuid(),
+          oldThumbnailPath: '/thumbs/replaced.jpg',
+        },
+        { ownerId: cleared.ownerId, personGroupId: cleared.personGroupId, faceAssetId: null, oldThumbnailPath: '' },
+      ]);
+      mocks.person.getAllWithoutFaces.mockResolvedValue([]);
+      mocks.person.delete.mockResolvedValue([]);
+
+      await sut.handlePersonCleanup();
+
+      expect(mocks.person.deleteLockedFaceData).toHaveBeenCalledWith();
+      expect(mocks.storage.unlink).toHaveBeenCalledTimes(1);
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/replaced.jpg');
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: replaced.ownerId, personGroupId: replaced.personGroupId },
+        },
+      ]);
+    });
+  });
+
+  describe('onAssetsLock', () => {
+    it('should remove face data of the locked assets and replace ineligible feature photos', async () => {
+      const person = PersonFactory.create();
+      const assetIds = [newUuid(), newUuid()];
+
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([
+        {
+          ownerId: person.ownerId,
+          personGroupId: person.personGroupId,
+          faceAssetId: null,
+          oldThumbnailPath: '/thumbs/locked-face.jpg',
+        },
+      ]);
+
+      await sut.onAssetsLock({ assetIds, userId: person.ownerId });
+
+      expect(mocks.person.deleteLockedFaceData).toHaveBeenCalledWith(assetIds);
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/locked-face.jpg');
+      expect(mocks.job.queueAll).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onAssetsUnlock', () => {
+    it('should queue face detection for the unlocked assets', async () => {
+      const assetIds = [newUuid(), newUuid()];
+
+      await sut.onAssetsUnlock({ assetIds, userId: newUuid() });
+
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        { name: JobName.AssetDetectFaces, data: { id: assetIds[0] } },
+        { name: JobName.AssetDetectFaces, data: { id: assetIds[1] } },
+      ]);
+    });
+
+    it('should do nothing if machine learning is disabled', async () => {
+      mocks.systemMetadata.get.mockResolvedValue(systemConfigStub.machineLearningDisabled);
+
+      await sut.onAssetsUnlock({ assetIds: [newUuid()], userId: newUuid() });
+
+      expect(mocks.job.queueAll).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('onFeatureFacesReset', () => {
+    it('should remove old thumbnails and regenerate the replaced ones', async () => {
+      const [replaced, cleared] = [PersonFactory.create(), PersonFactory.create()];
+
+      await sut.onFeatureFacesReset({
+        people: [
+          {
+            ownerId: replaced.ownerId,
+            personGroupId: replaced.personGroupId,
+            faceAssetId: newUuid(),
+            oldThumbnailPath: '/thumbs/replaced.jpg',
+          },
+          {
+            ownerId: cleared.ownerId,
+            personGroupId: cleared.personGroupId,
+            faceAssetId: null,
+            oldThumbnailPath: '/thumbs/cleared.jpg',
+          },
+        ],
+      });
+
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/replaced.jpg');
+      expect(mocks.storage.unlink).toHaveBeenCalledWith('/thumbs/cleared.jpg');
+      expect(mocks.job.queueAll).toHaveBeenCalledWith([
+        {
+          name: JobName.PersonGenerateThumbnail,
+          data: { ownerId: replaced.ownerId, personGroupId: replaced.personGroupId },
+        },
+      ]);
     });
   });
 
@@ -845,6 +964,8 @@ describe(PersonService.name, () => {
       mocks.assetJob.streamForDetectFacesJob.mockReturnValue(makeStream([asset]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
 
       await sut.handleQueueDetectFaces({ force: true });
 
@@ -894,6 +1015,8 @@ describe(PersonService.name, () => {
       mocks.assetJob.streamForDetectFacesJob.mockReturnValue(makeStream([asset]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
       mocks.person.deleteFaces.mockResolvedValue();
 
       await sut.handleQueueDetectFaces({ force: true });
@@ -987,6 +1110,8 @@ describe(PersonService.name, () => {
       mocks.person.getAll.mockReturnValue(makeStream());
       mocks.person.getAllFaces.mockReturnValue(makeStream([face]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([]);
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
 
       await sut.handleQueueRecognizeFaces({ force: true });
 
@@ -1073,6 +1198,8 @@ describe(PersonService.name, () => {
       mocks.person.getAllFaces.mockReturnValue(makeStream([face]));
       mocks.person.getAllWithoutFaces.mockResolvedValue([person]);
       mocks.person.delete.mockResolvedValue([person]);
+      mocks.person.deleteLockedFaceData.mockResolvedValue();
+      mocks.person.resetIneligibleFeatureFaces.mockResolvedValue([]);
       mocks.person.unassignFaces.mockResolvedValue();
 
       await sut.handleQueueRecognizeFaces({ force: true });
@@ -1107,6 +1234,19 @@ describe(PersonService.name, () => {
       mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
       await sut.handleDetectFaces({ id: asset.id });
       expect(mocks.machineLearning.detectFaces).not.toHaveBeenCalled();
+    });
+
+    it('should skip a locked asset', async () => {
+      const asset = AssetFactory.from({ visibility: AssetVisibility.Locked })
+        .file({ type: AssetFileType.Preview })
+        .exif()
+        .build();
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+
+      await expect(sut.handleDetectFaces({ id: asset.id })).resolves.toBe(JobStatus.Skipped);
+
+      expect(mocks.machineLearning.detectFaces).not.toHaveBeenCalled();
+      expect(mocks.asset.upsertJobStatus).not.toHaveBeenCalled();
     });
 
     it('should handle no results', async () => {
@@ -1350,6 +1490,18 @@ describe(PersonService.name, () => {
 
       expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Failed);
 
+      expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
+      expect(mocks.person.create).not.toHaveBeenCalled();
+    });
+
+    it('should skip a face of a locked asset', async () => {
+      const asset = AssetFactory.create({ visibility: AssetVisibility.Locked });
+      const face = AssetFaceFactory.create({ assetId: asset.id });
+      mocks.person.getFaceForFacialRecognitionJob.mockResolvedValue(getForFacialRecognitionJob(face, asset));
+
+      expect(await sut.handleRecognizeFaces({ id: face.id })).toBe(JobStatus.Skipped);
+
+      expect(mocks.search.searchFaces).not.toHaveBeenCalled();
       expect(mocks.person.reassignFaces).not.toHaveBeenCalled();
       expect(mocks.person.create).not.toHaveBeenCalled();
     });

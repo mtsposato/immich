@@ -834,6 +834,8 @@ where
   "person"."ownerId" = $1
   and "person"."personGroupId" = $2
   and "asset_face"."deletedAt" is null
+  and "asset_face"."ownerId" = "person"."ownerId"
+  and "asset_face"."assetVisibility" != 'locked'
 
 -- PersonRepository.reassignFace
 update "asset_face"
@@ -1375,8 +1377,96 @@ from
   "asset_face"
 where
   "asset_face"."personGroupId" = $1
-  and "asset_face"."deletedAt" is null
-  and "asset_face"."isVisible" is true
+  and "asset_face"."ownerId" = $2
+  and (
+    "asset_face"."deletedAt" is null
+    and "asset_face"."isVisible" is true
+    and "asset_face"."assetVisibility" in ('timeline', 'archive')
+    and "asset_face"."assetDeletedAt" is null
+  )
+
+-- PersonRepository.resetIneligibleFeatureFaces
+update "person"
+set
+  "faceAssetId" = (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+    where
+      "asset_face"."personGroupId" = "person"."personGroupId"
+      and "asset_face"."ownerId" = "person"."ownerId"
+      and (
+        "asset_face"."deletedAt" is null
+        and "asset_face"."isVisible" is true
+        and "asset_face"."assetVisibility" in ('timeline', 'archive')
+        and "asset_face"."assetDeletedAt" is null
+      )
+    limit
+      $1
+  ),
+  "thumbnailPath" = $2
+from
+  (
+    select
+      "current"."ownerId",
+      "current"."personGroupId",
+      "current"."thumbnailPath"
+    from
+      "person" as "current"
+      left join "asset_face" on "asset_face"."id" = "current"."faceAssetId"
+    where
+      (
+        (
+          "current"."faceAssetId" is null
+          and "current"."thumbnailPath" != ''
+        )
+        or "asset_face"."ownerId" != "current"."ownerId"
+        or "asset_face"."assetVisibility" = 'locked'
+      )
+  ) as "ineligible"
+where
+  "person"."ownerId" = "ineligible"."ownerId"
+  and "person"."personGroupId" = "ineligible"."personGroupId"
+returning
+  "person"."ownerId",
+  "person"."personGroupId",
+  "person"."faceAssetId",
+  "ineligible"."thumbnailPath" as "oldThumbnailPath"
+
+-- PersonRepository.deleteLockedFaceData
+begin
+delete from "face_search"
+where
+  "face_search"."faceId" in (
+    select
+      "asset_face"."id"
+    from
+      "asset_face"
+    where
+      "asset_face"."assetVisibility" = 'locked'
+      and "asset_face"."assetId" = any ($1::uuid[])
+  )
+delete from "asset_face"
+where
+  "asset_face"."sourceType" = 'machine-learning'
+  and "asset_face"."assetVisibility" = 'locked'
+  and "asset_face"."assetId" = any ($1::uuid[])
+update "asset_job_status"
+set
+  "facesRecognizedAt" = $1
+where
+  "asset_job_status"."facesRecognizedAt" is not null
+  and "asset_job_status"."assetId" in (
+    select
+      "asset"."id"
+    from
+      "asset"
+    where
+      "asset"."visibility" = 'locked'
+      and "asset"."id" = any ($2::uuid[])
+  )
+commit
 
 -- PersonRepository.getLatestFaceDate
 select
@@ -1412,6 +1502,8 @@ from
 where
   "asset_face"."assetId" = $2
   and "asset_face"."personGroupId" = $3
+  and "asset_face"."ownerId" = $4
+  and "asset_face"."assetVisibility" != 'locked'
   and "asset_face"."deletedAt" is null
 
 -- PersonRepository.getForMergePerson

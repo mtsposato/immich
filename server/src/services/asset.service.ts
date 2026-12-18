@@ -88,6 +88,7 @@ export class AssetService extends BaseService {
 
     const { description, dateTimeOriginal, latitude, longitude, rating, ...rest } = dto;
     const repos = { asset: this.assetRepository, event: this.eventRepository };
+    const unlockedIds = await this.getIdsToUnlock([id], rest.visibility);
 
     let previousMotion: { id: string } | null = null;
     if (rest.livePhotoVideoId) {
@@ -116,6 +117,8 @@ export class AssetService extends BaseService {
       throw new BadRequestException('Asset not found');
     }
 
+    await this.emitVisibilityChange(auth.user.id, [id], rest.visibility, unlockedIds);
+
     if (!wroteMetadata) {
       this.websocketRepository.clientSend('on_asset_update', auth.user.id, mapAsset(asset, { auth }));
     }
@@ -140,6 +143,7 @@ export class AssetService extends BaseService {
     await this.requireAccess({ auth, permission: Permission.AssetUpdate, ids });
 
     const assetDto = omitBy({ isFavorite, visibility, duplicateId }, isUndefined);
+    const unlockedIds = await this.getIdsToUnlock(ids, visibility);
     const exifDto = omitBy(
       {
         latitude,
@@ -175,6 +179,8 @@ export class AssetService extends BaseService {
     if (visibility === AssetVisibility.Locked) {
       await this.albumRepository.removeAssetsFromAll(ids);
     }
+
+    await this.emitVisibilityChange(auth.user.id, ids, visibility, unlockedIds);
 
     if (shouldWriteSidecar) {
       await this.jobRepository.queueAll(ids.map((id) => ({ name: JobName.SidecarWrite, data: { id } })));
@@ -493,6 +499,30 @@ export class AssetService extends BaseService {
 
   private findOrFail(id: string) {
     return findOrFail(() => this.assetRepository.getById(id), 'Asset');
+  }
+
+  private async getIdsToUnlock(ids: string[], visibility?: AssetVisibility) {
+    if (visibility === undefined || visibility === AssetVisibility.Locked) {
+      return [];
+    }
+
+    const assets = await this.assetRepository.getByIds(ids);
+    return assets.filter((asset) => asset.visibility === AssetVisibility.Locked).map((asset) => asset.id);
+  }
+
+  private async emitVisibilityChange(
+    userId: string,
+    ids: string[],
+    visibility: AssetVisibility | undefined,
+    unlockedIds: string[],
+  ) {
+    if (visibility === AssetVisibility.Locked) {
+      await this.eventRepository.emit('AssetLockAll', { assetIds: ids, userId });
+    }
+
+    if (unlockedIds.length > 0) {
+      await this.eventRepository.emit('AssetUnlockAll', { assetIds: unlockedIds, userId });
+    }
   }
 
   private async updateExif(dto: {

@@ -3,7 +3,7 @@ import { Kysely } from 'kysely';
 import { DateTime } from 'luxon';
 import { AssetEditAction, MirrorAxis } from 'src/dtos/editing.dto.js';
 import { AssetFaceCreateDto, PersonSearchDto, PersonUserRole } from 'src/dtos/person.dto.js';
-import { AssetFileType, JobName } from 'src/enum.js';
+import { AssetFileType, AssetVisibility, JobName } from 'src/enum.js';
 import { AccessRepository } from 'src/repositories/access.repository.js';
 import { AssetEditRepository } from 'src/repositories/asset-edit.repository.js';
 import { AssetJobRepository } from 'src/repositories/asset-job.repository.js';
@@ -509,6 +509,56 @@ describe(PersonService.name, () => {
         'edited_file.jpg',
         config.machineLearning.facialRecognition,
       );
+    });
+  });
+
+  describe('onAssetsLock', () => {
+    it('should remove the face data of a newly locked photo and replace the feature photo it provided', async () => {
+      const { sut, ctx } = setup(await getKyselyDB());
+      ctx.getMock(JobRepository).queueAll.mockResolvedValue();
+      ctx.getMock(StorageRepository).unlink.mockResolvedValue();
+      const { user } = await ctx.newUser();
+      const { person } = await ctx.newPerson({ ownerId: user.id, thumbnailPath: '/thumbs/locked.jpg' });
+      const { asset: photo } = await ctx.newAsset({ ownerId: user.id });
+      const { asset: otherPhoto } = await ctx.newAsset({ ownerId: user.id });
+      await ctx.newJobStatus({ assetId: photo.id, facesRecognizedAt: new Date() });
+      const { assetFace: lockedFace } = await ctx.newAssetFace({
+        assetId: photo.id,
+        personGroupId: person.personGroupId,
+      });
+      const { assetFace: otherFace } = await ctx.newAssetFace({
+        assetId: otherPhoto.id,
+        personGroupId: person.personGroupId,
+      });
+      await ctx.database
+        .updateTable('person')
+        .set({ faceAssetId: lockedFace.id })
+        .where('ownerId', '=', user.id)
+        .where('personGroupId', '=', person.personGroupId)
+        .execute();
+      await ctx.database
+        .updateTable('asset')
+        .set({ visibility: AssetVisibility.Locked })
+        .where('id', '=', photo.id)
+        .execute();
+
+      await sut.onAssetsLock({ assetIds: [photo.id], userId: user.id });
+
+      await expect(
+        ctx.database.selectFrom('asset_face').select('id').where('assetId', '=', photo.id).execute(),
+      ).resolves.toEqual([]);
+      await expect(
+        ctx.database
+          .selectFrom('person')
+          .select(['faceAssetId', 'thumbnailPath'])
+          .where('ownerId', '=', user.id)
+          .where('personGroupId', '=', person.personGroupId)
+          .executeTakeFirstOrThrow(),
+      ).resolves.toEqual({ faceAssetId: otherFace.id, thumbnailPath: '' });
+      expect(ctx.getMock(StorageRepository).unlink).toHaveBeenCalledWith('/thumbs/locked.jpg');
+      expect(ctx.getMock(JobRepository).queueAll).toHaveBeenCalledWith([
+        { name: JobName.PersonGenerateThumbnail, data: { ownerId: user.id, personGroupId: person.personGroupId } },
+      ]);
     });
   });
 
