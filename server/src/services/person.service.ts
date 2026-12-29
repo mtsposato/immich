@@ -442,24 +442,15 @@ export class PersonService extends BaseService {
       await this.personRepository.refreshFaces(facesToAdd, faceIdsToRemove, embeddings);
     }
 
-    if (faceIdsToRemove.length > 0) {
-
-      //this.logger.log(`Removed ${faceIdsToRemove.length} faces below detection threshold in asset ${id}`);
-      this.logger.log(`ML workflow ended for asset ${id}`);
-    }
-
     if (facesToAdd.length > 0) {
-      //this.logger.log(`Detected ${facesToAdd.length} new faces in asset ${id}`);
-      this.logger.log(`ML workflow ended for asset ${id}`);
-
       const jobs = facesToAdd.map((face) => ({ name: JobName.FacialRecognition, data: { id: face.id } }) as const);
       await this.jobRepository.queueAll([{ name: JobName.FacialRecognitionQueueAll, data: { force: false } }, ...jobs]);
-    } else if (embeddings.length > 0) {
-      //this.logger.log(`Added ${embeddings.length} face embeddings for asset ${id}`);
-      this.logger.log(`ML workflow ended for asset ${id}`);
     }
 
     await this.assetRepository.upsertJobStatus({ assetId: asset.id, facesRecognizedAt: new Date() });
+
+    // always the same line, so the log does not show whether the photo contains faces
+    this.logger.log(`ML workflow ended for asset ${id}`);
 
     return JobStatus.Success;
   }
@@ -635,7 +626,7 @@ export class PersonService extends BaseService {
       if (!personGroupId && isCore) {
         const group = await this.personRepository.createGroup(ownerId);
         personGroupId = group.id;
-        this.logger.log(`Created person group ${personGroupId} for face ${id}`);
+        this.logger.debug(`Created person group ${personGroupId} for face ${id}`);
       }
 
       if (personGroupId) {
@@ -644,7 +635,7 @@ export class PersonService extends BaseService {
           this.logger.debug(`Face ${id} matched person ${person.personGroupId}`);
         } else {
           await this.personRepository.create({ ownerId, faceAssetId: face.id, personGroupId });
-          this.logger.log(`Created person for face ${id} in group ${personGroupId}`);
+          this.logger.debug(`Created person for face ${id} in group ${personGroupId}`);
           await this.jobRepository.queue({
             name: JobName.PersonGenerateThumbnail,
             data: { ownerId, personGroupId },
@@ -748,7 +739,7 @@ export class PersonService extends BaseService {
 
           await this.personRepository.reassignFaces({ oldPersonGroupId: id, newPersonGroupId: targetId, ownerId });
           await this.removeAllPersonGroups([id], ownerId);
-          this.logger.log(`Merged ${source.name || id} into ${target.name || targetId}`);
+          this.logger.log(`Merged person ${id} into ${targetId}`);
 
           if (isAuthUser) {
             results.set(id, { id, success: true });
