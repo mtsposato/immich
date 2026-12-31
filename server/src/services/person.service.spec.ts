@@ -1334,6 +1334,47 @@ describe(PersonService.name, () => {
 
       expect(mocks.logger.log).toHaveBeenCalledExactlyOnceWith(`ML workflow ended for asset ${asset.id}`);
     });
+
+    it('should write the same log for a photo without faces and a photo with faces', async () => {
+      const asset = AssetFactory.from().file({ type: AssetFileType.Preview }).exif().build();
+      const face = AssetFaceFactory.create({ assetId: asset.id });
+      const detected = getAsDetectedFace(face);
+      mocks.crypto.randomUUID.mockReturnValue(face.id);
+      mocks.assetJob.getForDetectFacesJob.mockResolvedValue(getForDetectedFaces(asset));
+      mocks.person.refreshFaces.mockResolvedValue();
+
+      const logFor = async (faces: typeof detected.faces) => {
+        mocks.logger.log.mockClear();
+        mocks.machineLearning.detectFaces.mockResolvedValue({ ...detected, faces });
+        await sut.handleDetectFaces({ id: asset.id });
+        return [...mocks.logger.log.mock.calls];
+      };
+
+      const withoutFaces = await logFor([]);
+      const withFaces = await logFor(detected.faces);
+
+      expect(withoutFaces).toEqual([[`ML workflow ended for asset ${asset.id}`]]);
+      expect(withFaces).toEqual(withoutFaces);
+    });
+  });
+
+  describe('mergePeople', () => {
+    it('should not write names of people to the log', async () => {
+      const auth = AuthFactory.create();
+      const [target, source] = [
+        PersonFactory.create({ ownerId: auth.user.id, name: 'Alice' }),
+        PersonFactory.create({ ownerId: auth.user.id, name: 'Alice Smith' }),
+      ];
+      const ids = [target.personGroupId, source.personGroupId];
+      mocks.access.person.checkAccess.mockResolvedValue(new Set([target, source]));
+      mocks.person.getForMergePerson.mockResolvedValue([target, source] as any);
+      mocks.person.delete.mockResolvedValue([]);
+
+      const results = await sut.mergePeople(auth, { ids });
+
+      expect(results.every(({ success }) => success)).toBe(true);
+      expect(mocks.logger.log).toHaveBeenCalledExactlyOnceWith(`Merged person ${ids[1]} into ${ids[0]}`);
+    });
   });
 
   describe('handleRecognizeFaces', () => {
@@ -1495,6 +1536,7 @@ describe(PersonService.name, () => {
         faceIds: [noPerson1.id],
         newPersonGroupId: person.personGroupId,
       });
+      expect(mocks.logger.log).not.toHaveBeenCalled();
     });
 
     it('should create a person in the matched group when the match belongs to another user', async () => {
